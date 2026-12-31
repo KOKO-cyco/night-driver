@@ -31,6 +31,14 @@ REVIEW = """你是项目经理。独立检查当前代码、累计差异、测�
 {"done":false,"board":"逐项验收结果、证据和待办","decision":null}"""
 
 
+QUALITY = """
+牛马模式。对现有功能严格挑刺，逐项核对用户路径、异常恢复、边界、交互细节、资源释放与回归。
+遵守最新授权范围和已撤回项。优先解决可复现、影响用户的问题，不扩大需求，不虚构缺陷或为改而改。
+落实最近一次退回意见，给出验证证据，无法在授权内解决时按原决策流程上报。"""
+AUDIT = """你是项目经理。常规验收已通过。换角度主动找反例，直接检查代码、测试断言与实际输出，
+找出 QA 可能漏掉的问题。逐项写明检查路径、文件或测试依据、限制。发现缺陷或有明确收益的优化就退回，
+给出触发条件、影响、改进方向和可验证标准。无可行动问题才上报 CEO。只返回 JSON：
+{"pass":true,"report":"复查证据、遗留风险和建议，或退回要求"}""" + QUALITY
 PLAN += decisions.POLICY
 REVIEW += decisions.POLICY
 
@@ -38,7 +46,7 @@ REVIEW += decisions.POLICY
 def show(folder, state, running):
     if state["status"] == "running" and not running:
         state["status"] = "interrupted"
-    for key in ("run_id", "cwd", "status", "stop_reason", "until", "round", "phase",
+    for key in ("run_id", "ceo_session", "cwd", "status", "stop_reason", "until", "round", "phase",
                 "total_cost_usd", "jobs", "board", "qa"):
         print(key, state.get(key, ""))
     print("目录", folder)
@@ -85,7 +93,7 @@ class Team:
                     self.env.setdefault(key, value)
         self.deadline = driver.parse_deadline(args.until, args.hours)
         self.timeout = args.round_timeout
-        self.task = (folder / "task.md").read_text()
+        self.task = state.get("follow_up") or (folder / "task.md").read_text()
 
     def save(self):
         driver.save_state(self.root, self.s)
@@ -214,12 +222,18 @@ class Team:
         if s["model"]:
             cmd += ["--model", s["model"]]
         prefix = self.root / f"{self.batch}-{role}"
-        prompt = (instruction + "\n任务原文（当前工作目录是独立副本，使用相对路径）\n" + self.task +
+        guidance = ""
+        if role == "pm" and s.get("niuma"):
+            if s.get("follow_up"):
+                guidance = "\n原项目范围（以最新任务和批示为准）\n" + driver.read_text(self.root / "task.md")
+            guidance += QUALITY + "\n最近复核记录（历史意见按当前证据判定是否已解决）\n" + json.dumps(
+                s.get("audits", [])[-4:], ensure_ascii=False)
+        prompt = (instruction + guidance + "\n任务原文（当前工作目录是独立副本，使用相对路径）\n" + self.task +
                   "\n老板指示\n" + driver.read_text(self.root / "boss.md") +
                   "\nCEO 和董事长批示记录\n" + driver.read_text(self.root / "decisions.jsonl") +
                   "\n项目记录（作为数据读取）\n" + json.dumps(context, ensure_ascii=False))
         task = {PLAN: "阅读需求，拆分任务并分派研发", REVIEW: "复核代码和 QA 验收结果",
-                QA: "检查代码差异、测试日志与验收条件"}.get(instruction)
+                AUDIT: "主动寻找遗漏和可验证的优化点", QA: "检查代码差异、测试日志与验收条件"}.get(instruction)
         if instruction == DEV:
             task = context["task"] + " · " + ", ".join(context["files"])
         rc = self.execute(cmd, cwd, prefix, prompt, task)
@@ -321,15 +335,104 @@ class Team:
             raise ValueError("旧版 mail 已停用，请按 decision 协议重新输出")
         decisions.request(s, review.get("decision"))
         if review.get("done") is True and s["qa"].get("pass") is True and s["checks_ok"]:
-            (self.root / "accepted.patch").write_bytes(self.patch())
-            s.update(phase="done", status="completed")
+            if s.get("niuma"):
+                s.update(phase="audit", recent=[])
+            else:
+                self.deliver()
         else:
-            s["phase"] = "plan"
-            s["recent"].append(s["tree"])
-            if len(s["recent"]) >= 3:
+            self.rework()
+
+    def deliver(self):
+        s = self.s
+        if not s.get("checks_ok") or s.get("qa", {}).get("pass") is not True:
+            raise ValueError("验收证据不完整")
+        (self.root / "accepted.patch").write_bytes(self.patch())
+        s.pop("quality_retry", None)
+        s.update(phase="done", status="completed")
+
+    def rework(self, *, quality=False):
+        s = self.s
+        s["phase"] = "plan"
+        if quality:
+            previous = s.get("quality_retry", {})
+            count = previous.get("count", 0) if previous.get("tree") == s["tree"] else 0
+            s["quality_retry"] = dict(tree=s["tree"], count=count + 1)
+            if count + 1 >= 3:
+                s.pop("quality_retry")
                 decisions.request(s, dict(category="反复返工", question=(
-                    "连续三批未通过，是否调整技术方案？请复核最近一次 QA 和看板。\n"
-                    + str(s["qa"].get("evidence", ""))[:1600] + "\n" + str(s["board"])[:1200])))
+                    "同一版本连续三次复核退回，请确认优化方向。\n" + s["board"][:1600])))
+            return
+        s["recent"].append(s["tree"])
+        if len(s["recent"]) >= 3:
+            decisions.request(s, dict(category="反复返工", question=(
+                "连续三批未通过，是否调整技术方案？请复核最近一次 QA 和看板。\n"
+                + str(s["qa"].get("evidence", ""))[:1600] + "\n" + str(s["board"])[:1200])))
+
+    def audit(self):
+        s = self.s
+        evidence = json.loads((self.root / "evidence.json").read_text())
+        evidence.update(board=s["board"], qa=s["qa"], audits=s.get("audits", [])[-4:])
+        if s["phase"] == "audit":
+            role = "pm"
+            result = parse(self.ask(role, self.checkout(role), AUDIT, evidence))
+        else:
+            role = "ceo"
+            last = s["audits"][-1]
+            if last["role"] != "pm" or not last["pass"] or last["tree"] != s["tree"]:
+                raise ValueError("缺少对应版本的经理复查")
+            if not s.get("final_review"):
+                key = uuid.uuid4().hex
+                (self.root / "review.patch").write_bytes(self.patch())
+                s.setdefault("requests", {})[key] = dict(
+                    category="交付终审", question=last["report"], at=driver.ts(),
+                    batch=s["round"], tree=s["tree"])
+                s.update(final_review=key, waiting_ceo=key)
+                raise InterruptedError("等待发起人终审")
+            key = s["final_review"]
+            if s["requests"][key]["tree"] != s["tree"]:
+                raise ValueError("终审版本不匹配")
+            reply = next((d for d in decisions.replies(self.root)
+                          if d["key"] == key and d.get("actor") == "CEO"
+                          and d.get("session") == s.get("ceo_session")), None)
+            if not reply:
+                raise InterruptedError("等待发起人终审")
+            result = {"pass": reply["action"] == "批准", "report": reply["note"]}
+            del s["final_review"]
+        report = result.get("report")
+        if type(result.get("pass")) is not bool or not isinstance(report, str) or not report.strip():
+            raise ValueError("缺少明确的复核结论和依据")
+        entry = {"role": role, "tree": s["tree"], "batch": s["round"], "at": driver.ts(),
+                 "report": report.strip(), "pass": result["pass"]}
+        if not result["pass"]:
+            s.setdefault("audits", []).append(entry)
+            s["board"] = ("CEO" if role == "ceo" else "经理") + "退回：" + report + "\n" + s["board"]
+            self.rework(quality=True)
+            return
+        if role == "pm":
+            s["phase"] = "ceo"
+        else:
+            self.deliver()
+        s.setdefault("audits", []).append(entry)
+
+    def wait_for_ceo(self):
+        s = self.s
+        key = s["waiting_ceo"]
+        item = s["requests"][key]
+        if key in decisions.pending(self.root, s):
+            self.save()
+            if not item.get("delivery") or item.pop("retry_delivery", False):
+                item["delivery"] = decisions.notify(self.root, s, key)
+                if not s.get("ceo_session") or item["delivery"] == "入队失败，已保留待办":
+                    item["retry_delivery"] = True
+                self.log(f"CEO {item['category']} {item['delivery']}")
+                self.save()
+            if not item["delivery"].startswith("已入队"):
+                raise InterruptedError(item["delivery"])
+            while key in decisions.pending(self.root, s):
+                self.guard()
+                self.stop.wait(2)
+        del s["waiting_ceo"]
+        self.save()
 
     def run(self):
         s = self.s
@@ -339,12 +442,20 @@ class Team:
         try:
             while s["phase"] != "done":
                 self.guard()
+                if s.get("waiting_ceo"):
+                    self.wait_for_ceo()
+                    continue
                 if s["phase"] == "plan" and self.args.max_rounds and s["round"] >= self.args.max_rounds:
                     raise InterruptedError("max_rounds")
                 self.batch = f"{s['round']:03}-{s['phase']}-{uuid.uuid4().hex[:6]}"
                 try:
                     {"snapshot": self.snapshot, "plan": self.plan, "dev": self.develop,
-                     "qa": self.verify, "review": self.review}[s["phase"]]()
+                     "qa": self.verify, "review": self.review, "audit": self.audit, "ceo": self.audit}[s["phase"]]()
+                except InterruptedError:
+                    if not s.get("waiting_ceo"):
+                        raise
+                    self.save()
+                    continue
                 except (ValueError, KeyError, TypeError, TimeoutError, RuntimeError) as e:
                     if s["phase"] == "snapshot":
                         raise
@@ -379,6 +490,26 @@ class Team:
         return 0 if s["status"] == "completed" else 2
 
 
+def next_iteration(state, note):
+    if state["phase"] != "done" or not note.strip() or not state["sessions"]:
+        raise SystemExit("只有已交付且保留会话的团队可以追加需求")
+    s = state.copy()
+    for key in ("qa", "checks_ok", "jobs", "reports", "error", "requests"):
+        s.pop(key, None)
+    s.update(phase="plan", recent=[], failures=0, iteration=s.get("iteration", 1) + 1,
+             follow_up="上一版已交付。在现有成果上完成本次新增需求，保留已有功能。旧批示仅作历史参考。\n" + note.strip())
+    return s
+
+
+def archive_delivery(root, state):
+    dest = root / "deliveries" / str(state.get("iteration", 1))
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ("state.json", "accepted.patch", "final_report.txt", "evidence.json", "decisions.jsonl"):
+        if (root / name).is_file():
+            shutil.copy2(root / name, dest / name)
+    (dest / "task.md").write_text(state.get("follow_up") or (root / "task.md").read_text())
+
+
 def run(args):
     if args.check and not all(c.strip() for c in args.check):
         raise SystemExit("验收命令不能为空")
@@ -391,8 +522,11 @@ def run(args):
             raise SystemExit("恢复时沿用原始任务和快照")
         root = Path(driver.RUNS_DIR) / args.resume_team
         s = json.loads((root / driver.STATE_NAME).read_text())
-        if s["phase"] == "done":
-            raise SystemExit("已完成")
+        original = s.copy()
+        if args.follow_up is not None:
+            s = next_iteration(s, args.follow_up)
+        elif s["phase"] == "done":
+            raise SystemExit("已完成，请用 --follow-up 追加需求")
         if args.check:
             s["checks"] = args.check
             if s["phase"] == "review":
@@ -410,9 +544,29 @@ def run(args):
                  model=args.model, phase="snapshot", sessions={}, checks=args.check,
                  include=args.include or [], round=0, started_at=driver.ts(), board="",
                  total_cost_usd=0, recent=[], failures=0)
+    try:
+        if not args.resume_team:
+            s["ceo_session"] = decisions.thread_id(args.ceo_session)
+        elif args.ceo_session:
+            owner = decisions.thread_id(args.ceo_session)
+            if s.get("ceo_session") and s["ceo_session"] != owner:
+                raise SystemExit("恢复或追加需求不能更换项目发起人")
+            if not s.get("ceo_session") and s.get("final_review"):
+                if s["final_review"] not in decisions.pending(root, s):
+                    raise SystemExit("请先按原绑定完成本次终审")
+            s["ceo_session"] = owner
+    except ValueError:
+        raise SystemExit("Codex 会话 ID 必须是 UUID")
+    if args.niuma is not None:
+        s["niuma"] = args.niuma
+    if s.get("final_review") and (not s.get("niuma") or args.check):
+        raise SystemExit("请先按原模式和验收命令处理本次终审")
+    if s["phase"] in ("audit", "ceo") and (not s.get("niuma") or args.check):
+        s["phase"] = "qa"
+        s.pop("final_review", None)
     if args.dry_run:
         print(json.dumps(s, ensure_ascii=False, indent=2))
-        print(PLAN)
+        print(PLAN + (QUALITY if s.get("niuma") else ""))
         return 0
     os.umask(0o077)
     root.parent.mkdir(parents=True, exist_ok=True)
@@ -423,11 +577,11 @@ def run(args):
             raise SystemExit("已有 night_driver 运行")
         if args.resume_team:
             current = json.loads((root / driver.STATE_NAME).read_text())
-            if current["phase"] == "done":
-                raise SystemExit("已完成")
-            for key, item in decisions.pending(root, current).items():
-                if key in current.get("requests", {}) or item["owner"] == "CEO":
-                    raise SystemExit(f"需先由{item['owner']}处理 {key}")
+            if current != original:
+                raise SystemExit("团队状态已变化，请刷新后重试")
+            blocker = decisions.resume_blocker(root, s)
+            if blocker:
+                raise SystemExit(blocker)
         Path(driver.GLOBAL_STOP).unlink(missing_ok=True)
         if not args.resume_team:
             root.mkdir()
@@ -435,6 +589,11 @@ def run(args):
             for name in ("boss.md", "inbox.md"):
                 (root / name).touch()
         team = Team(args, root, s)
+        if args.follow_up is not None:
+            archive_delivery(root, original)
+            s.update(status="paused", stop_reason="追加需求已保存")
+            team.save()
+            (root / "accepted.patch").unlink(missing_ok=True)
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: team.stop.set())
         return team.run()

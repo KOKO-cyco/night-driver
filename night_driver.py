@@ -827,16 +827,23 @@ def main(argv=None):
     ap.add_argument("--list", action="store_true", help="列出历史 run")
     ap.add_argument("--self-test", action="store_true", help="环境自检（不向目标会话发消息）")
     ap.add_argument("--team", action="store_true", help="启动项目经理、最多三名研发和 QA")
+    ap.add_argument("--niuma", action=argparse.BooleanOptionalAction, default=None,
+                    help="牛马模式，经理深查后交由项目发起会话复核")
+    ap.add_argument("--follow-up", help="配合 --resume-team 为已交付团队追加需求")
     ap.add_argument("--resume-team", metavar="RUN_ID", help="从团队检查点继续")
     ap.add_argument("--check", action="append", help="在独立副本执行的验收命令，可重复")
     ap.add_argument("--include", action="append", help="额外纳入快照的未跟踪文件或目录，可重复")
     ap.add_argument("--web", action="store_true", help="启动本地团队看板")
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--ceo-session", help="看板关联的 Codex 会话 UUID")
+    ap.add_argument("--ceo-session", help="发起项目或看板关联的 Codex 会话 UUID，默认取 CODEX_THREAD_ID")
     ap.add_argument("--ceo-decision", metavar="KEY", help="由本机 CEO 处理技术决策，配合 --run-id 和 --verdict")
     ap.add_argument("--verdict", choices=["批准", "驳回"])
     ap.add_argument("--note", default="")
     args = ap.parse_args(argv)
+    if args.niuma is not None and not (args.team or args.resume_team):
+        ap.error("牛马模式仅用于团队任务")
+    if args.follow_up is not None and (not args.resume_team or not args.follow_up.strip()):
+        ap.error("追加需求须指定 --resume-team 和非空任务")
     if args.ceo_decision or args.verdict or args.note:
         from pathlib import Path
         from night_decisions import respond
@@ -846,7 +853,7 @@ def main(argv=None):
             respond(Path(RUNS_DIR) / args.run_id, "CEO", args.ceo_decision, args.verdict, args.note)
         except (ValueError, OSError) as exc:
             ap.error(str(exc))
-        print("CEO 批示已记录，请按需恢复团队")
+        print("CEO 批示已记录，运行中的团队将自动读取，已暂停的团队需恢复")
         return 0
     if args.web:
         from night_web import serve

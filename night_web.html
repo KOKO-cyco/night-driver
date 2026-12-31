@@ -5,26 +5,29 @@
 </style>
 <header><div><span class="logo"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></span><b>夜班 · AI 团队</b><div class="grow"></div><span id="sync" class="tag">连接中</span><time id="clock"></time></div></header>
 <div id="err" role="alert"></div>
-<main><div class="bar"><div><h1>团队总览</h1><p id="project" class="muted"></p></div><select aria-label="选择运行记录" id="run"></select></div>
+<main><div class="bar"><div><h1>团队总览</h1><p id="project" class="muted"></p></div><div style="min-width:0;max-width:100%"><select style="max-width:100%" aria-label="历史团队" id="run"></select> <button class="primary" id="resume" hidden>继续原团队</button><div class="muted" id="dates"></div></div></div>
 <div class="stats" id="stats"></div>
 <div class="columns"><section><div class="head"><h2>成员动态</h2><small>选择成员查看详情</small></div><div id="staff"></div></section>
 <div class="side"><section><div class="head"><h2 id="title"></h2><span id="badge"></span></div><div id="detail" class="pad"></div></section>
 <section><div class="head"><h2>决策中心</h2><button class="link" id="send">＋ 下达指令</button></div><div id="mail" class="pad scroll"></div><details id="notes" class="pad" hidden><summary>项目经理纪要</summary><div class="scroll" id="minutes"></div></details></section></div></div>
-<section class="wide"><div class="head"><h2>运行记录</h2><small id="phase"></small></div><div class="pad"><details><summary>原始任务与项目看板</summary><p id="board"></p></details><div id="feed" class="scroll"></div></div></section>
+<section class="wide"><div class="head"><h2>运行记录</h2><small id="phase"></small></div><div class="pad"><details><summary>原始任务与项目看板</summary><p id="board"></p></details><details id="auditLog" hidden><summary>牛马模式复核记录</summary><div id="audits" class="scroll"></div></details><div id="feed" class="scroll"></div></div></section>
 </main>
-<dialog id="dialog"><h2 id="action"></h2><p id="question"></p><textarea rows="4" maxlength="2000" placeholder="填写具体要求，下一次角色调用时生效"></textarea><p class="muted">批示写入当前运行记录。暂停的团队需要手动恢复。</p><div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">确认提交</button></div></dialog>
+<dialog id="dialog"><h2 id="action"></h2><p id="question"></p><textarea rows="4" maxlength="2000" placeholder="填写具体要求，下一次角色调用时生效"></textarea><div id="quality" hidden><label><input type="checkbox" id="niuma"> <b>牛马模式</b></label><p class="muted">经理深查 → 发起项目的 Codex 会话终审 → 退回重验或批准交付。会增加调用和耗时。已交付项目可留空需求，仅复查现有功能。</p></div><p id="hint" class="muted">批示写入当前运行记录。暂停的团队需要手动恢复。</p><div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">确认提交</button></div></dialog>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const roles={ceo:['CEO','Codex','CE','#eee8ff','#7142cf'],pm:['项目经理','Claude','PM','#e3ebff','#3655bc'],dev1:['研发 A','Claude','A','#e1f4ff','#12618f'],dev2:['研发 B','Claude','B','#e1f4ff','#12618f'],dev3:['研发 C','Claude','C','#e1f4ff','#12618f'],qa:['测试 QA','Claude','QA','#dff7ec','#107356']}
 const labels={idle:'待命',empty:'未启动',running:'工作中',quiet:'暂无新事件',unknown:'状态未知',finished:'已结束',paused:'暂停',completed:'已完成',timeout:'超时',interrupted:'已中断',failed:'失败',offline:'未关联'}
-const phases={snapshot:'准备副本',plan:'任务分派',dev:'并行开发',qa:'独立验收',review:'经理复核',done:'已交付'}
+const phases={snapshot:'准备副本',plan:'任务分派',dev:'并行开发',qa:'独立验收',review:'经理复核',audit:'经理深查',ceo:'发起人终审',done:'已交付'}
 const badge=s=>'<span class="tag '+esc(s)+'">'+esc(labels[s]||s)+'</span>',clock=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),age=n=>n>=60?Math.floor(n/60)+' 分 '+Math.floor(n%60)+' 秒':Math.max(0,Math.floor(n))+' 秒'
 let selected='ceo',data,form,busy=false
 function render(d){
  const now=Date.now()/1000,staff=d.staff,dec=d.decisions||[],items=Object.entries(d.inbox||{}),pending=items.filter(([k,v])=>v.owner!=='项目经理'&&!dec.some(x=>x.key===k))
  $('sync').className='tag running';$('sync').textContent='实时同步';$('clock').textContent=clock(now)
- $('project').textContent=d.cwd||'当前没有团队任务 · 启动 --team 后自动接入'
- const options=d.runs.map(r=>'<option>'+esc(r)+'</option>').join('')||'<option value="">暂无团队记录</option>'
+ $('project').textContent=d.cwd?(d.niuma?'牛马模式 · ':'')+d.cwd:'当前没有团队任务 · 启动 --team 后自动接入'
+ const team=d.teams?.[d.run]
+ $('dates').textContent=team?'创建 '+team.started+' · 最近工作 '+team.updated+' · 已保存 '+d.members.length+' 个成员会话':''
+ $('resume').hidden=!team||d.status==='running'||!d.members.length
+ const options=d.runs.map(r=>'<option value="'+esc(r)+'">'+esc(d.teams?.[r]?d.teams[r].title+' · '+(labels[d.teams[r].status]||d.teams[r].status)+' · '+r:r)+'</option>').join('')||'<option value="">暂无团队记录</option>'
  if($('run').innerHTML!==options){$('run').innerHTML=options;$('run').value=d.run||''}
  const count=Object.values(staff).filter(v=>v.status==='running').length
  $('stats').innerHTML=[['工作中',count+' <span>/ 6 人</span>'],['团队状态',labels[d.status]||'未知'],['当前批次',d.round??'—'],['待决策',pending.length]].map(([a,b])=>'<div class="stat"><small>'+a+'</small><div class="number">'+b+'</div></div>').join('')
@@ -36,7 +39,7 @@ function render(d){
  $('detail').innerHTML='<small>'+(live?'当前任务':'最近任务')+'</small><p>'+esc(e.task||'暂无活动记录')+'</p>'+
  (e.at?'<small>'+(selected==='ceo'?'最近会话事件 '+clock(e.at):live?'已运行 '+age(now-e.at):'结束于 '+clock(e.at)+' · 用时 '+age(e.seconds||0))+'</small>':'')+
  (live&&e.last_output?'<small>距上次进程输出 '+age(now-e.last_output)+'</small>':'')+
- (selected==='ceo'?'<div class="muted line">仅显示关联 Codex 会话的公开进度。CEO 按需唤醒。</div>':'')+
+ (selected==='ceo'?'<div class="muted line">'+(d.ceo_session?'项目发起会话 · '+esc(d.ceo_session)+'<br>显示该会话的公开进度，可能包含其他任务。':'未绑定项目发起会话')+'</div>':'')+
  (e.tools?.length?'<div class="scroll">'+e.tools.slice().reverse().map(t=>'<div class="line">'+esc(t)+'</div>').join('')+'</div>':'')+
  (e.report?'<div class="scroll"><small>研发汇报</small><p>'+esc(e.report)+'</p></div>':'')+
  (selected==='pm'&&d.board?'<p>'+esc(d.board)+'</p>':'')+
@@ -46,7 +49,7 @@ function render(d){
  const counts=owner=>pending.filter(([,v])=>v.owner===owner).length
  $('mail').innerHTML='<small>董事长待办 '+counts('董事长')+'　CEO 待办 '+counts('CEO')+'　经理纪要 '+notes.length+'</small>'
  for(const [key,q] of pending){
-   const controls=q.owner==='CEO'?'<small>等待 CEO 在本机处理 · '+esc(key)+'</small>':
+   const controls=q.owner==='CEO'?'<small>等待项目 CEO · '+esc(q.delivery||'待处理')+' · '+esc(key)+'</small>':
      ['批准','驳回'].map(a=>'<button data-key="'+key+'">'+a+'</button>').join('')
    $('mail').innerHTML+='<div class="line"><b>'+esc(q.owner+' · '+q.category)+'</b><p>'+esc(q.question)+'</p>'+
      (d.status==='completed'?'':controls)+'</div>'
@@ -55,8 +58,10 @@ function render(d){
  $('mail').innerHTML+=dec.slice().reverse().map(v=>'<div class="line">'+esc(v.at+' · '+(v.actor||'历史批示')+' · '+v.action)+'<p>'+esc(v.question+' '+v.note)+'</p></div>').join('')
  $('notes').hidden=!notes.length
  $('minutes').innerHTML=notes.reverse().map(([,v])=>'<p class="line">'+esc(v.question)+'</p>').join('')
- $('phase').textContent=[phases[d.phase],d.stop_reason,d.run?'累计 $'+Number(d.total_cost_usd).toFixed(3):''].filter(Boolean).join(' · ')
- $('board').textContent=[d.task,d.board,d.checks_ok==null?'':d.checks_ok?'验收命令通过':'验收命令失败'].filter(Boolean).join('\n\n')||'暂无任务'
+ $('auditLog').hidden=!d.audits?.length
+ $('audits').innerHTML=(d.audits||[]).slice().reverse().map(a=>'<div class="line"><b>第 '+esc(a.batch)+' 批 · '+(a.role==='pm'?'项目经理':'CEO')+' · '+(a.pass?(a.role==='pm'?'上报 CEO':'批准'):'退回')+'</b>　'+esc(a.at)+'<p>'+esc(a.report)+'</p></div>').join('')
+ $('phase').textContent=[d.waiting_ceo?'等待项目 CEO':phases[d.phase],d.stop_reason,d.run?'累计 $'+Number(d.total_cost_usd).toFixed(3):''].filter(Boolean).join(' · ')
+ $('board').textContent=[d.task,d.follow_up,d.board,d.checks_ok==null?'':d.checks_ok?'验收命令通过':'验收命令失败'].filter(Boolean).join('\n\n')||'暂无任务'
  $('feed').innerHTML=(d.history||[]).slice().reverse().map(h=>'<div class="line"><time>'+clock(h.at)+'</time>　<b>'+roles[h.role][0]+'</b>　'+(h.status==='running'?'启动':labels[h.status])+'　'+esc(h.task)+'</div>').join('')||'<div class="muted line">等待首次团队运行</div>'
 }
 async function refresh(){
@@ -67,12 +72,20 @@ async function refresh(){
 }
 $('staff').onclick=e=>{let b=e.target.closest('[data-role]');if(b){selected=b.dataset.role;render(data)}}
 $('run').onchange=refresh
-function openForm(action,key=''){form={run:data.run,key,action};$('action').textContent=action;$('question').textContent=data.inbox[key]?.question||data.run;document.querySelector('textarea').value='';$('dialog').showModal()}
+const hint=$('hint').textContent
+$('resume').onclick=()=>{if(data.run===$('run').value)openForm('继续原团队')}
+function openForm(action,key=''){form={run:data.run,key,action};$('action').textContent=action;$('question').textContent=data.inbox[key]?.question||data.run;const box=document.querySelector('textarea'),resume=action==='继续原团队'
+ $('quality').hidden=!resume
+ $('niuma').checked=resume&&!!data.niuma
+ box.value='';box.hidden=resume&&data.phase!=='done'
+ box.placeholder=resume?'填写本次新增需求':'填写具体要求，下一次角色调用时生效'
+ $('hint').textContent=resume?(box.hidden?'从上次检查点恢复，沿用原成员会话和验收命令。':'从已交付快照继续，保留旧补丁，沿用原成员会话和验收命令。'):hint
+ $('dialog').showModal()}
 $('send').onclick=()=>openForm('下达指令')
 $('mail').onclick=e=>{if(e.target.dataset.key)openForm(e.target.textContent,e.target.dataset.key)}
 $('cancel').onclick=()=>$('dialog').close()
-$('confirm').onclick=async()=>{form.note=document.querySelector('textarea').value.trim();if(!form.note&&!form.key)return alert('请填写指令')
+$('confirm').onclick=async()=>{form.note=document.querySelector('textarea').value.trim();form.niuma=$('niuma').checked;if(!form.note&&!form.key&&!form.niuma&&!document.querySelector('textarea').hidden)return alert('请填写指令')
  $('confirm').disabled=true
- try{const r=await fetch('/decision',{method:'POST',headers:{'X-Night-Token':data.token,'Content-Type':'application/json'},body:JSON.stringify(form)});if(!r.ok)throw Error();$('dialog').close();refresh()}catch{alert('提交失败，请核对最新状态')}finally{$('confirm').disabled=false}}
+ try{const r=await fetch(form.action==='继续原团队'?'/resume':'/decision',{method:'POST',headers:{'X-Night-Token':data.token,'Content-Type':'application/json'},body:JSON.stringify(form)});if(!r.ok)throw Error();const result=await r.json();if(result.error)return alert(result.error);$('dialog').close();refresh()}catch{alert('提交失败，请核对最新状态')}finally{$('confirm').disabled=false}}
 refresh();setInterval(refresh,2000)
 </script></html>

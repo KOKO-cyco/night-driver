@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +35,10 @@ def records(text):
                 yield item
         except ValueError:
             continue
+
+
+def session_file(session):
+    return next((Path.home() / ".codex/sessions").glob(f"*/*/*/*-{uuid.UUID(session)}.jsonl"), None)
 
 
 def ceo(path):
@@ -84,19 +91,44 @@ def tools(root, log):
 
 def snapshot(run, session):
     folders = runs()
-    data = dict(runs=list(folders), staff={"ceo": ceo(session)}, status="empty")
+    data = dict(runs=list(folders), teams={}, staff={"ceo": ceo(None)}, status="empty")
     root = folders.get(run or next(iter(folders), ""))
-    if root is None:
+    for name, folder in folders.items():
+        path = folder / "state.json"
+        try:
+            state = json.loads(path.read_text())
+            title = driver.read_text(folder / "task.md").strip().splitlines()
+            status = state["status"]
+            pid = state.get("driver_pid")
+            if status == "running" and not (pid and Path(f"/proc/{pid}").exists() and driver.is_running()):
+                status = "interrupted"
+            data["teams"][name] = dict(title=title[0][:32] if title else name,
+                status=status, started=state.get("started_at", ""),
+                updated=datetime.datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"))
+            if folder == root:
+                s = state
+        except (OSError, ValueError, KeyError):
+            continue
+    if root is None or root.name not in data["teams"]:
+        data["staff"]["ceo"] = ceo(session)
         return data
-    s = json.loads((root / "state.json").read_text())
+    owner = s.get("ceo_session")
+    data["ceo_session"] = owner
+    data["staff"]["ceo"] = ceo(session_file(owner) if owner else None)
+    if s.get("waiting_ceo"):
+        data["waiting_ceo"] = s["waiting_ceo"]
     data.update({k:s.get(k) for k in ("status", "phase", "round", "total_cost_usd", "board",
                                       "qa", "stop_reason", "history", "checks_ok", "cwd")})
     data.update(run=root.name, task=driver.read_text(root / "task.md")[:8000],
                 inbox=decisions.items(root, s), decisions=decisions.replies(root))
-    pid = s.get("driver_pid")
-    if s["status"] == "running" and not (pid and Path(f"/proc/{pid}").exists() and driver.is_running()):
-        data["status"] = "interrupted"
+    data["status"] = data["teams"][root.name]["status"]
+    data["members"] = list(s.get("sessions", {}))
+    data["niuma"] = bool(s.get("niuma"))
+    data["audits"] = s.get("audits", [])
+    data["follow_up"] = s.get("follow_up", "")
     for role, event in s.get("activity", {}).items():
+        if role == "ceo":
+            continue
         if event["status"] == "running":
             if data["status"] != "running" or not Path(f"/proc/{event['pid']}").exists():
                 event["status"] = "interrupted"
@@ -110,6 +142,69 @@ def snapshot(run, session):
                     event["report"] = str(record.get("result", ""))[:2000]
         data["staff"][role] = event
     return data
+
+
+def resume_path():
+    """Keep the dashboard environment and prefer the user's numeric nvm default over legacy Node."""
+    path = os.environ.get("PATH", os.defpath)
+    nvm = Path(os.environ.get("NVM_DIR") or Path.home() / ".nvm")
+    alias = driver.read_text(nvm / "alias/default").strip().removeprefix("v")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", alias):
+        return path
+    wanted = tuple(map(int, alias.split(".")))
+    if wanted[0] < 18:
+        return path
+    versions = {}
+    for folder in (nvm / "versions/node").glob("v*/bin"):
+        name = folder.parent.name
+        if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", name):
+            version = tuple(map(int, name[1:].split(".")))
+            if version[:len(wanted)] == wanted and shutil.which("node", path=str(folder)):
+                versions[version] = folder
+    if not versions:
+        return path
+    active = shutil.which("node", path=path)
+    if active:
+        try:
+            version = subprocess.check_output([active, "--version"], text=True, timeout=3,
+                                              stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.SubprocessError):
+            version = ""
+        match = re.match(r"v([0-9]+)\.", version)
+        if match and int(match[1]) >= 18:
+            return path
+    return str(versions[max(versions)]) + os.pathsep + path
+
+
+def resume_team(root, note, niuma=None):
+    if driver.is_running():
+        return "已有团队在工作，请等它暂停或完成"
+    path = root / "state.json"
+    before = path.stat().st_mtime_ns
+    state = json.loads(path.read_text())
+    blocker = decisions.resume_blocker(root, state)
+    if blocker:
+        return blocker
+    if niuma is not None and type(niuma) is not bool:
+        return "模式设置无效"
+    if niuma and state["phase"] == "done" and note == "":
+        note = "在原授权范围内对现有功能进行深度复查和优化，保留原验收标准。"
+    if not isinstance(note, str) or bool(note.strip()) != (state["phase"] == "done"):
+        return "请刷新团队状态，已完成项目需填写新需求"
+    cmd = [sys.executable, str(Path(driver.__file__).resolve()), "--resume-team", root.name]
+    if niuma is not None:
+        cmd.append("--niuma" if niuma else "--no-niuma")
+    if note:
+        cmd.append("--follow-up=" + note)
+    result = subprocess.run(["systemd-run", "--user", "--collect", "--quiet",
+                             "--unit=night-team-" + root.name, "--setenv=PATH=" + resume_path(), *cmd], capture_output=True)
+    if result.returncode:
+        return "启动失败，请检查用户 systemd 服务"
+    for _ in range(50):
+        if path.stat().st_mtime_ns != before:
+            return None
+        time.sleep(0.05)
+    return "尚未确认启动，请刷新并查看团队服务日志"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -152,10 +247,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         try:
             length = int(self.headers["Content-Length"])
-            if self.path != "/decision" or not 0 < length <= 16384:
+            if self.path not in ("/decision", "/resume") or not 0 < length <= 16384:
                 raise ValueError
             body = json.loads(self.rfile.read(length))
             root = runs()[body["run"]]
+            if self.path == "/resume":
+                error = resume_team(root, body["note"], body.get("niuma"))
+                return self.send_body(json.dumps({"error": error}).encode())
             decisions.respond(root, "董事长", body["key"], body["action"], body["note"])
         except (ValueError, TypeError, KeyError, AttributeError):
             return self.send_error(400)
@@ -165,8 +263,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve(port, session):
     path = None
     if session:
-        session = str(uuid.UUID(session))
-        path = next((Path.home() / ".codex/sessions").glob(f"*/*/*/*-{session}.jsonl"), None)
+        path = session_file(session)
         if not path:
             raise SystemExit("未找到指定 Codex 会话")
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
