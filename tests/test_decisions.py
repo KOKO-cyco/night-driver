@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock
 
@@ -34,6 +35,8 @@ class RoutingTests(unittest.TestCase):
 
     def test_daily_work(self):
         team = Team.__new__(Team)
+        team.root = self.root
+        team.mutex = threading.RLock()
         team.s = self.state
         team.checkout = Mock()
         team.ask = Mock(return_value=json.dumps(dict(board="普通 Bug", decision=None,

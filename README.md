@@ -1,10 +1,10 @@
 # Night Driver
 
-用 Claude Code 在本机持续执行开发任务。项目经理拆分工作，最多三名研发并行修改独立副本。驱动合并修改、运行验收命令，再交给 QA 和项目经理分别审查。三个条件全部通过才会生成补丁。
+用 Claude Code 在本机持续执行开发任务。项目经理拆分工作，最多三名研发并行修改独立副本。驱动合并修改、运行验收命令，再交给 QA 和项目经理分别审查。每项独立保存补丁，全部验收通过才生成最终交付补丁。
 
 ## 快速开始
 
-适用于 Linux，需 Python 3.10+、Git、bubblewrap（`bwrap`）以及已配置好模型、支持 `--restricted` 的 Claude Code CLI。Python 端只使用标准库。
+适用于 Linux，需 Python 3.10+、Git、bubblewrap（`bwrap`）、prlimit以及已配置好模型、支持 MCP、stream-json 和 `--restricted` 的 Claude Code CLI。Python 端只使用标准库。
 
 ```bash
 git clone https://github.com/KOKO-cyco/night-driver.git ~/night-driver
@@ -30,7 +30,7 @@ python3 -m unittest discover -s tests
 
 ## 使用边界
 
-- 团队模式按批次执行。项目经理、研发和 QA 在不同阶段工作。发起项目的 Codex 会话担任该项目 CEO。技术升级和可选的牛马模式终审会尝试唤醒原会话并消耗额度。
+- 团队模式按依赖连续派工，经理巡检，QA 提前测试。发起项目的 Codex 会话担任该项目 CEO。技术升级和可选的牛马模式终审会尝试唤醒原会话并消耗额度。
 - 正式运行会调用本机配置的模型，可能产生费用。时间和批次上限不能保证费用上限。
-- 团队模式默认包含已跟踪文件的本地修改。测试运行在独立副本，仍能读取主机文件和访问网络。只运行可信代码，看板只供可信本机用户访问。
+- 团队模式默认包含已跟踪文件的本地修改。测试运行在独立副本，通过 bubblewrap 离线执行，工具链需提前准备。只运行可信代码，看板只供可信本机用户访问。
 - 旧版单会话模式（`--session`）直接在目标工作区运行，默认跳过 Claude 权限确认。使用前请检查提示词、模型配置及工作区权限。

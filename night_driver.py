@@ -817,6 +817,19 @@ def main(argv=None):
     ap.add_argument("--model", help="执行者使用的模型（不传则沿用会话默认）")
     ap.add_argument("--supervisor-model", default=DEFAULT_SUPERVISOR_MODEL, help="监工模型，默认 glm-5.3-flash")
     ap.add_argument("--round-timeout", type=int, default=DEFAULT_ROUND_TIMEOUT, help="单轮上限秒数，默认 2700")
+    ap.add_argument("--soft-timeout", type=int, help="团队软超时秒数，默认沿用 round-timeout")
+    ap.add_argument("--hard-timeout", type=int, help="团队硬超时秒数，默认 round-timeout 的两倍")
+    ap.add_argument("--snapshot-interval", type=int, default=60, help="工作快照间隔秒数")
+    ap.add_argument("--manager-interval", type=int, default=300, help="经理巡检间隔秒数")
+    ap.add_argument("--min-free-mb", type=int, default=512, help="低于此可用空间暂停团队")
+    ap.add_argument("--role", choices=["all","pm","qa","dev1","dev2","dev3"])
+    ap.add_argument("--action", choices=["message","urgent","pause","resume","retry","assign"], default="message")
+    ap.add_argument("--message", default="")
+    ap.add_argument("--job", default="")
+    ap.add_argument("--clean-work", action="store_true", help="仅清理已交付团队的工作副本")
+    ap.add_argument("--checkpoints", action="store_true")
+    ap.add_argument("--restore", metavar="TREE", help="导出历史快照到 --output 新目录")
+    ap.add_argument("--output")
     ap.add_argument("--supervisor-timeout", type=int, default=DEFAULT_SUPERVISOR_TIMEOUT, help="监工调用超时秒数，默认 180")
     ap.add_argument("--max-rounds", type=int, default=0, help="最多跑多少轮（0=不限，跑到 --until）")
     ap.add_argument("--no-supervisor", action="store_true", help="不用监工模型，改用固定兜底模板续发")
@@ -840,6 +853,31 @@ def main(argv=None):
     ap.add_argument("--verdict", choices=["批准", "驳回"])
     ap.add_argument("--note", default="")
     args = ap.parse_args(argv)
+    if args.clean_work or args.role or args.checkpoints or args.restore or args.message or args.job or args.action != "message":
+        from pathlib import Path
+        import night_work as work
+        if not re.fullmatch(r"\d{8}-\d{6}-team-[a-f0-9]{6}", args.run_id or ""):
+            ap.error("需要有效 --run-id")
+        root = Path(RUNS_DIR) / args.run_id
+        if not (root / STATE_NAME).is_file():
+            ap.error("团队不存在")
+        try:
+            if args.clean_work:
+                work.clean_work(root)
+                print("已清理工作副本，保留历史快照和补丁")
+            elif args.checkpoints:
+                print(work.storage(root))
+                for item in work.records(root / "checkpoints.jsonl"):
+                    print(item["role"], item["job"], item["tree"], item["reason"], item["at"])
+            elif args.restore:
+                if not args.output:
+                    ap.error("需要 --output 新目录")
+                work.export(root, args.restore, Path(args.output).resolve())
+            else:
+                print(work.send(root, args.role, args.message, args.action, job=args.job))
+        except (ValueError, OSError, RuntimeError) as exc:
+            ap.error(str(exc))
+        return 0
     if args.niuma is not None and not (args.team or args.resume_team):
         ap.error("牛马模式仅用于团队任务")
     if args.follow_up is not None and (not args.resume_team or not args.follow_up.strip()):

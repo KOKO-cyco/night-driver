@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 import uuid
@@ -54,6 +55,7 @@ class OwnerTests(unittest.TestCase):
             decisions.request(self.state, dict(category="技术路线调整", question="Do not forward raw data"))
         key = self.state["waiting_ceo"]
         team = night_team.Team.__new__(night_team.Team)
+        team.mutex = threading.RLock()
         team.root, team.s = self.root, self.state
         team.guard = Mock()
         team.stop = Mock()
@@ -94,6 +96,7 @@ class OwnerTests(unittest.TestCase):
         key = self.state["waiting_ceo"]
         self.assertIsNone(decisions.resume_blocker(self.root, self.state))
         team = night_team.Team.__new__(night_team.Team)
+        team.mutex = threading.RLock()
         team.root, team.s = self.root, self.state
         team.guard = Mock(side_effect=InterruptedError("deadline"))
         with patch("night_decisions.notify", return_value="已入队") as notify:
@@ -111,6 +114,7 @@ class OwnerTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             decisions.request(self.state, dict(category="技术路线调整", question="Review"))
         team = night_team.Team.__new__(night_team.Team)
+        team.mutex = threading.RLock()
         team.root, team.s = self.root, self.state
         with self.assertRaisesRegex(InterruptedError, "未绑定"):
             team.wait_for_ceo()

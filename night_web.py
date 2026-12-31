@@ -16,6 +16,7 @@ import uuid
 
 import night_driver as driver
 import night_decisions as decisions
+import night_work as work
 
 
 def tail(path, limit):
@@ -75,7 +76,7 @@ def runs():
 
 
 def tools(root, log):
-    if not re.fullmatch(r"\d+-[a-z]+-[0-9a-f]+-(pm|dev[123]|qa)", log):
+    if not re.fullmatch(r"\d+-[a-z]+-[0-9a-f]+-(?:[0-9a-f]+-)?(pm|dev[123]|qa)", log):
         return []
     result = []
     for event in records(tail(root / (log + ".out"), 350000)):
@@ -84,7 +85,7 @@ def tools(root, log):
         for part in event.get("message", {}).get("content", []):
             if part.get("type") == "tool_use":
                 args = part.get("input", {})
-                target = args.get("file_path") or args.get("path") or args.get("pattern") or ""
+                target = args.get("command") or args.get("file_path") or args.get("path") or args.get("pattern") or ""
                 result.append(part["name"] + " " + str(target).removeprefix(str(root / "work") + "/")[:220])
     return result[-12:]
 
@@ -122,6 +123,11 @@ def snapshot(run, session):
     data.update(run=root.name, task=driver.read_text(root / "task.md")[:8000],
                 inbox=decisions.items(root, s), decisions=decisions.replies(root))
     data["status"] = data["teams"][root.name]["status"]
+    data["messages"] = work.mailbox(root)[-60:]
+    data["live_controls"] = bool(s.get("queue_version")) or data["status"] != "running"
+    data["checkpoints"] = work.records(root / "checkpoints.jsonl")[-50:]
+    data["disk_free"] = shutil.disk_usage(root).free
+    data.update({k:s.get(k) for k in ("queue", "bugs", "paused_roles", "module_qa", "management_errors", "qa_design", "dispatch", "diagnostics")})
     data["members"] = list(s.get("sessions", {}))
     data["niuma"] = bool(s.get("niuma"))
     data["audits"] = s.get("audits", [])
@@ -140,6 +146,8 @@ def snapshot(run, session):
             for record in records(tail(path, 64000)):
                 if record.get("type") == "result":
                     event["report"] = str(record.get("result", ""))[:2000]
+        if role in s.get("test_logs", {}):
+            event["tests"] = work.records(root / s["test_logs"][role])[-3:]
         data["staff"][role] = event
     return data
 
@@ -247,10 +255,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         try:
             length = int(self.headers["Content-Length"])
-            if self.path not in ("/decision", "/resume") or not 0 < length <= 16384:
+            if self.path not in ("/decision", "/resume", "/message") or not 0 < length <= 16384:
                 raise ValueError
             body = json.loads(self.rfile.read(length))
             root = runs()[body["run"]]
+            if self.path == "/message":
+                state = json.loads((root / "state.json").read_text())
+                if state["status"] == "completed" or (state["status"] == "running" and not state.get("queue_version")):
+                    return self.send_error(409)
+                msg = work.send(root, body["role"], body.get("note", ""), body["action"], job=body.get("job", ""))
+                return self.send_body(json.dumps(msg).encode())
             if self.path == "/resume":
                 error = resume_team(root, body["note"], body.get("niuma"))
                 return self.send_body(json.dumps({"error": error}).encode())

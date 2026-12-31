@@ -1,5 +1,6 @@
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -13,6 +14,7 @@ class QualityTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         team = self.team = Team.__new__(Team)
+        team.mutex = threading.RLock()
         team.root = Path(temp.name)
         team.task = "player"
         team.batch = "001-ceo-aabbcc"

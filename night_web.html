@@ -2,6 +2,13 @@
 <style>
 *{box-sizing:border-box}body{margin:0;font:14px/1.6 system-ui,sans-serif;background:#f5f6fa;color:#202339}header{background:#fff;border-bottom:1px solid #e3e5ef}main,header>div{max-width:1270px;margin:auto;padding:0 4%}header>div,.bar,.role,.actions{display:flex;align-items:center;gap:12px}header>div{height:72px}b{font-weight:620}header b{font-size:19px;letter-spacing:1px}.logo{background:#5344df;color:white;border-radius:11px;width:37px;height:37px;display:grid;place-items:center}.grow{flex:1}small,.muted,time{color:#71788d;font-size:13px}time,.number{font-variant-numeric:tabular-nums}main{padding-bottom:60px}.bar{justify-content:space-between;margin:30px 0 20px;flex-wrap:wrap}h1,h2,h3,p{margin:0}h1{font-size:26px;letter-spacing:-.6px}h2{font-size:17px}p{overflow-wrap:anywhere;white-space:pre-wrap}.stats,.columns{display:grid;gap:18px}.stats{grid-template-columns:repeat(4,1fr);margin-bottom:22px}.columns{grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);align-items:start}section,.stat{background:white;border:1px solid #e2e5ee;border-radius:16px;box-shadow:0 2px 3px #30385c03;min-width:0}.stat{padding:17px 21px}.number{font-size:27px;line-height:1.4;font-weight:650;margin-top:4px}.stat:first-child{background:#292951;color:white}.stat:first-child small{color:#cbccee}.stat:first-child span{color:#aba8dc;font-size:17px}.head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:19px 22px;border-bottom:1px solid #edf0f5}button,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #dce0ed;border-radius:9px;padding:8px 12px;max-width:100%}button,select{cursor:pointer}button:hover{background:#f5f4ff}button:focus-visible,select:focus-visible{outline:2px solid #6556ea}.role{width:100%;text-align:left;border:none;border-bottom:1px solid #eff0f6;border-radius:0;padding:17px 21px;min-height:82px}.role:last-child{border:none;border-radius:0 0 16px 16px}.selected{background:#f6f5ff;box-shadow:inset 3px 0 #6254ed}.avatar{display:grid;place-items:center;flex-shrink:0;border-radius:13px;width:42px;height:42px;font-size:13px;font-weight:700;letter-spacing:.3px}.role>div{min-width:0}.ellipsis{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}.tag{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:20px;background:#f0f2f7;color:#68718a;font-size:12px;white-space:nowrap}.tag:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.running,.completed{color:#007c60;background:#e2f8ef}.failed,.interrupted,.timeout{color:#bd4545;background:#ffebeb}.quiet,.paused{color:#9b620e;background:#fff2d6}.pad{padding:20px 22px}.pad small{display:block;margin:0 0 6px}.pad p{margin-bottom:14px}.line{border-top:1px solid #edf0f5;padding:12px 0;overflow-wrap:anywhere}.side{display:grid;gap:18px;min-width:0}.primary{background:#5545dc;color:white;border-color:#5545dc}.primary:hover{background:#4433cb}.actions{flex-wrap:wrap}textarea{width:100%;resize:vertical;margin:10px 0}.link{border:0;color:#5344df;padding:4px 6px}.scroll{max-height:315px;overflow:auto}dialog{max-width:min(550px,92vw);width:100%;border:none;border-radius:18px;padding:24px;color:inherit}dialog::backdrop{background:#17193166}dialog p{margin:12px 0;max-height:40vh;overflow:auto}.wide{margin-top:18px}summary{cursor:pointer}.warn{color:#bd4545}#err{background:#ffe2e2;text-align:center}#clock{white-space:nowrap}#run{max-width:100%}
 @media(max-width:820px){.columns{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:13px 16px}.number{font-size:22px}.bar{margin:20px 0 15px}.role{padding:14px}.head,.pad{padding:16px}header>div{height:62px}header b{font-size:16px}#clock{display:none}.avatar{height:36px;width:36px}.tag{padding:4px 7px}.role{gap:9px}}
+
+#ops{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+#ops textarea{margin:0}#ops select{min-width:110px}#ops button{flex-shrink:0}
+.row{display:grid;grid-template-columns:minmax(85px,1fr) minmax(0,5fr) minmax(75px,1fr);gap:10px;align-items:start;padding:12px 0;border-top:1px solid #edf0f5;overflow-wrap:anywhere}
+.row small{margin:0}.row p{margin:0}.row details{margin-top:6px}.done{color:#007c60}
+#jobs,#events,#bugs,#points{overflow:auto;max-height:320px}#opsFeedback{color:#5745cf}
+@media(max-width:600px){.row{grid-template-columns:1fr 2fr}.row> :last-child{grid-column:2}}
 </style>
 <header><div><span class="logo"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></span><b>夜班 · AI 团队</b><div class="grow"></div><span id="sync" class="tag">连接中</span><time id="clock"></time></div></header>
 <div id="err" role="alert"></div>
@@ -10,13 +17,22 @@
 <div class="columns"><section><div class="head"><h2>成员动态</h2><small>选择成员查看详情</small></div><div id="staff"></div></section>
 <div class="side"><section><div class="head"><h2 id="title"></h2><span id="badge"></span></div><div id="detail" class="pad"></div></section>
 <section><div class="head"><h2>决策中心</h2><button class="link" id="send">＋ 下达指令</button></div><div id="mail" class="pad scroll"></div><details id="notes" class="pad" hidden><summary>项目经理纪要</summary><div class="scroll" id="minutes"></div></details></section></div></div>
+<section class="wide"><div class="head"><h2>任务队列</h2><small id="progress"></small></div>
+<div class="pad"><p id="dispatchResult"></p><details id="planning"><summary>QA 策划与验收用例</summary><p id="designText"></p></details><div id="jobs"></div><details><summary id="bugTitle">缺陷跟踪</summary><div id="bugs"></div></details>
+<details><summary id="pointTitle">恢复点</summary><div id="points"></div></details></div></section>
+<section class="wide"><div class="head"><h2>实时调度</h2><small id="opsFeedback" role="status"></small></div>
+<div class="pad"><form id="ops"><select id="recipient" aria-label="接收岗位"><option value="all">全员广播</option><option value="pm">项目经理</option><option value="dev1">研发 A</option><option value="dev2">研发 B</option><option value="dev3">研发 C</option><option value="qa">测试 QA</option></select>
+<select id="op" aria-label="调度操作"><option value="message">发送消息</option><option value="urgent">紧急插单</option><option value="pause">暂停岗位</option><option value="resume">恢复岗位</option><option value="assign">转派任务</option><option value="retry">单项重试</option></select>
+<select hidden id="job" aria-label="指定任务"></select><button id="dispatch" type="submit" class="primary">发送</button>
+<textarea id="instruction" maxlength="4000" rows="2" placeholder="发给选中岗位。送达表示客户端回执，已读、接受、拒绝和完成需模型明确回复。"></textarea></form>
+<div id="events"></div></div></section>
 <section class="wide"><div class="head"><h2>运行记录</h2><small id="phase"></small></div><div class="pad"><details><summary>原始任务与项目看板</summary><p id="board"></p></details><details id="auditLog" hidden><summary>牛马模式复核记录</summary><div id="audits" class="scroll"></div></details><div id="feed" class="scroll"></div></div></section>
 </main>
 <dialog id="dialog"><h2 id="action"></h2><p id="question"></p><textarea rows="4" maxlength="2000" placeholder="填写具体要求，下一次角色调用时生效"></textarea><div id="quality" hidden><label><input type="checkbox" id="niuma"> <b>牛马模式</b></label><p class="muted">经理深查 → 发起项目的 Codex 会话终审 → 退回重验或批准交付。会增加调用和耗时。已交付项目可留空需求，仅复查现有功能。</p></div><p id="hint" class="muted">批示写入当前运行记录。暂停的团队需要手动恢复。</p><div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">确认提交</button></div></dialog>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const roles={ceo:['CEO','Codex','CE','#eee8ff','#7142cf'],pm:['项目经理','Claude','PM','#e3ebff','#3655bc'],dev1:['研发 A','Claude','A','#e1f4ff','#12618f'],dev2:['研发 B','Claude','B','#e1f4ff','#12618f'],dev3:['研发 C','Claude','C','#e1f4ff','#12618f'],qa:['测试 QA','Claude','QA','#dff7ec','#107356']}
-const labels={idle:'待命',empty:'未启动',running:'工作中',quiet:'暂无新事件',unknown:'状态未知',finished:'已结束',paused:'暂停',completed:'已完成',timeout:'超时',interrupted:'已中断',failed:'失败',offline:'未关联'}
+const labels={idle:'待命',empty:'未启动',running:'工作中',quiet:'暂无新事件',unknown:'状态未知',finished:'已结束',paused:'暂停',ready:'排队',merged:'已合入',completed:'已完成',timeout:'超时',interrupted:'已中断',failed:'失败',offline:'未关联'}
 const phases={snapshot:'准备副本',plan:'任务分派',dev:'并行开发',qa:'独立验收',review:'经理复核',audit:'经理深查',ceo:'发起人终审',done:'已交付'}
 const badge=s=>'<span class="tag '+esc(s)+'">'+esc(labels[s]||s)+'</span>',clock=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),age=n=>n>=60?Math.floor(n/60)+' 分 '+Math.floor(n%60)+' 秒':Math.max(0,Math.floor(n))+' 秒'
 let selected='ceo',data,form,busy=false
@@ -33,17 +49,21 @@ function render(d){
  $('stats').innerHTML=[['工作中',count+' <span>/ 6 人</span>'],['团队状态',labels[d.status]||'未知'],['当前批次',d.round??'—'],['待决策',pending.length]].map(([a,b])=>'<div class="stat"><small>'+a+'</small><div class="number">'+b+'</div></div>').join('')
  $('staff').innerHTML=Object.entries(roles).map(([k,[name,model,abbr,bg,fg]])=>{
  const e=staff[k]||{},last=e.tools?.at(-1)
- return '<button data-role="'+k+'" class="role '+(selected===k?'selected':'')+'"><span class="avatar" style="background:'+bg+';color:'+fg+'">'+abbr+'</span><div class="grow"><b>'+name+'</b>　<small>'+model+'</small><small class="ellipsis">'+esc(last||e.task||'等待任务分派')+'</small></div>'+badge(e.status||'idle')+'</button>'}).join('')
+ return '<button data-role="'+k+'" class="role '+(selected===k?'selected':'')+'"><span class="avatar" style="background:'+bg+';color:'+fg+'">'+abbr+'</span><div class="grow"><b>'+name+'</b>　<small>'+model+'</small><small class="ellipsis">'+esc(last||e.task||'等待任务分派')+'</small></div>'+badge(d.paused_roles?.[k]?'paused':e.status||'idle')+'</button>'}).join('')
  const e=staff[selected]||{},live=e.status==='running'
  $('title').textContent=roles[selected][0]+' · 工作详情';$('badge').innerHTML=badge(e.status||'idle')
  $('detail').innerHTML='<small>'+(live?'当前任务':'最近任务')+'</small><p>'+esc(e.task||'暂无活动记录')+'</p>'+
  (e.at?'<small>'+(selected==='ceo'?'最近会话事件 '+clock(e.at):live?'已运行 '+age(now-e.at):'结束于 '+clock(e.at)+' · 用时 '+age(e.seconds||0))+'</small>':'')+
+ (d.diagnostics?.[selected]?'<p>'+esc('最近校验异常 · '+clock(d.diagnostics[selected].at)+' · '+d.diagnostics[selected].error)+'</p>':'')+
+ (live&&e.signal?'<small>'+esc(e.signal)+' · '+(e.warning?'已到软超时 · ':'')+'距硬超时 '+age(e.remaining)+'</small>':'')+
+ (e.tests?.length?'<div class="line"><small>最近沙箱命令</small>'+e.tests.map(t=>'<details><summary>'+esc(t.command)+' · '+esc(t.rc)+'</summary><p>'+esc(t.tail)+'</p></details>').join('')+'</div>':'')+
  (live&&e.last_output?'<small>距上次进程输出 '+age(now-e.last_output)+'</small>':'')+
  (selected==='ceo'?'<div class="muted line">'+(d.ceo_session?'项目发起会话 · '+esc(d.ceo_session)+'<br>显示该会话的公开进度，可能包含其他任务。':'未绑定项目发起会话')+'</div>':'')+
  (e.tools?.length?'<div class="scroll">'+e.tools.slice().reverse().map(t=>'<div class="line">'+esc(t)+'</div>').join('')+'</div>':'')+
  (e.report?'<div class="scroll"><small>研发汇报</small><p>'+esc(e.report)+'</p></div>':'')+
  (selected==='pm'&&d.board?'<p>'+esc(d.board)+'</p>':'')+
  (selected==='qa'&&d.qa?'<p>'+esc(d.qa.evidence)+'</p>':'')
+ renderQueue(d)
  $('send').disabled=!d.run||d.status==='completed'
  const notes=items.filter(([,v])=>v.owner==='项目经理')
  const counts=owner=>pending.filter(([,v])=>v.owner===owner).length
@@ -64,6 +84,38 @@ function render(d){
  $('board').textContent=[d.task,d.follow_up,d.board,d.checks_ok==null?'':d.checks_ok?'验收命令通过':'验收命令失败'].filter(Boolean).join('\n\n')||'暂无任务'
  $('feed').innerHTML=(d.history||[]).slice().reverse().map(h=>'<div class="line"><time>'+clock(h.at)+'</time>　<b>'+roles[h.role][0]+'</b>　'+(h.status==='running'?'启动':labels[h.status])+'　'+esc(h.task)+'</div>').join('')||'<div class="muted line">等待首次团队运行</div>'
 }
+const who=k=>roles[k]?.[0]||k
+const states={message:'消息',urgent:'紧急',pause:'暂停',resume:'恢复',assign:'转派',retry:'重试'}
+function updateHTML(id,value){if($(id).source!==value){$(id).innerHTML=value;$(id).source=value}}
+function renderQueue(d){
+ const jobs=d.queue||[],bugs=d.bugs||[],points=d.checkpoints||[],done=jobs.filter(j=>j.state==='merged').length
+ $('progress').textContent=jobs.length?'合入 '+done+' / '+jobs.length+' · '+Math.floor(done/jobs.length*100)+'%':'等待计划'
+ updateHTML('jobs',jobs.map(j=>'<div class="row"><b>'+esc(j.id)+'</b><div><p>'+esc(j.task.slice(0,115))+'</p><details><summary>'+esc(who(j.assigned||j.role||'待分配'))+' · 尝试 '+j.attempts+' 次</summary><p>'+esc(j.task)+'</p><small>依赖 '+esc(j.depends_on.join(', ')||'无')+' · '+esc(j.files.join(', '))+'</small><p>'+esc(j.patch||'')+'</p></details><p class="warn">'+esc(j.error)+'</p></div><div>'+badge(j.state)+'</div></div>').join(''))
+ const receipt=d.dispatch
+ $('dispatchResult').textContent=receipt?'最近派单回读 · '+clock(receipt.at)+' · 新增 '+(receipt.added.join('、')||'0 项')+(receipt.skipped.length?' · 保留原任务 '+receipt.skipped.join('、'):'')+' · 队列共 '+receipt.total+' 项':''
+ $('planning').hidden=!d.qa_design
+ $('designText').textContent=d.qa_design?[d.qa_design.proposal,d.qa_design.cases].join('\n\n'):''
+ $('bugTitle').textContent='缺陷跟踪 · '+bugs.filter(b=>b.state==='open').length+' 项待处理'
+ updateHTML('bugs',bugs.map(b=>'<div class="row"><b>'+esc(b.id)+'</b><p>'+esc(b.title+' · '+b.steps)+'</p><span>'+(b.state==='open'?'待修复':'已复测')+'</span></div>').join(''))
+ $('pointTitle').textContent='最近恢复点 · 磁盘剩余 '+((d.disk_free||0)/2**30).toFixed(2)+' GiB'
+ updateHTML('points',points.slice().reverse().map(p=>'<div class="line">'+esc(clock(p.at)+' · '+who(p.role)+' '+p.job+' · '+p.reason)+'<p>'+esc(p.tree)+'</p></div>').join(''))
+ updateHTML('job',jobs.filter(j=>j.state!=='merged').map(j=>'<option value="'+esc(j.id)+'">'+esc(j.id)+'</option>').join(''))
+ $('dispatch').disabled=!d.run||!d.live_controls||d.status==='completed'
+ if(d.run&&!d.live_controls)$('opsFeedback').textContent='旧版进程，恢复后支持实时调度'
+ updateHTML('events',(d.messages||[]).slice().reverse().map(m=>'<div class="line"><small>'+esc(clock(m.at)+' · '+m.sender+' → '+(m.role==='all'?'全员':who(m.role))+' · '+states[m.action]+' '+m.job)+'</small><p>'+esc(m.text)+'</p><small>'+esc(Object.entries(m.receipts).map(([r,v])=>who(r)+' '+v).join(' / ')||'排队中')+'</small></div>').join(''))
+}
+$('op').onchange=()=>{$('job').hidden=!['assign','retry'].includes($('op').value)}
+$('ops').onsubmit=async e=>{
+ e.preventDefault()
+ if(!data?.run||data.run!==$('run').value)return
+ const body={run:data.run,role:$('recipient').value,action:$('op').value,note:$('instruction').value.trim(),job:$('job').hidden?'':$('job').value}
+ if(!body.note&&['message','urgent'].includes(body.action))return alert('请填写消息')
+ if(!$('job').hidden&&(!body.role.startsWith('dev')||!body.job))return alert('请选择研发岗位和待处理任务')
+ try{const r=await fetch('/message',{method:'POST',headers:{'X-Night-Token':data.token,'Content-Type':'application/json'},body:JSON.stringify(body)})
+ if(!r.ok)throw Error()
+ $('instruction').value='';$('opsFeedback').textContent='已排队 · '+clock(Date.now()/1000);refresh()
+ }catch{alert('发送失败，请刷新团队状态')}
+}
 async function refresh(){
  if(busy)return;busy=true
  try{const r=await fetch('/api?run='+encodeURIComponent($('run').value));if(!r.ok)throw Error();data=await r.json();render(data);$('err').textContent=''}
@@ -74,7 +126,7 @@ $('staff').onclick=e=>{let b=e.target.closest('[data-role]');if(b){selected=b.da
 $('run').onchange=refresh
 const hint=$('hint').textContent
 $('resume').onclick=()=>{if(data.run===$('run').value)openForm('继续原团队')}
-function openForm(action,key=''){form={run:data.run,key,action};$('action').textContent=action;$('question').textContent=data.inbox[key]?.question||data.run;const box=document.querySelector('textarea'),resume=action==='继续原团队'
+function openForm(action,key=''){form={run:data.run,key,action};$('action').textContent=action;$('question').textContent=data.inbox[key]?.question||data.run;const box=$('dialog').querySelector('textarea'),resume=action==='继续原团队'
  $('quality').hidden=!resume
  $('niuma').checked=resume&&!!data.niuma
  box.value='';box.hidden=resume&&data.phase!=='done'
@@ -84,7 +136,7 @@ function openForm(action,key=''){form={run:data.run,key,action};$('action').text
 $('send').onclick=()=>openForm('下达指令')
 $('mail').onclick=e=>{if(e.target.dataset.key)openForm(e.target.textContent,e.target.dataset.key)}
 $('cancel').onclick=()=>$('dialog').close()
-$('confirm').onclick=async()=>{form.note=document.querySelector('textarea').value.trim();form.niuma=$('niuma').checked;if(!form.note&&!form.key&&!form.niuma&&!document.querySelector('textarea').hidden)return alert('请填写指令')
+$('confirm').onclick=async()=>{form.note=$('dialog').querySelector('textarea').value.trim();form.niuma=$('niuma').checked;if(!form.note&&!form.key&&!form.niuma&&!$('dialog').querySelector('textarea').hidden)return alert('请填写指令')
  $('confirm').disabled=true
  try{const r=await fetch(form.action==='继续原团队'?'/resume':'/decision',{method:'POST',headers:{'X-Night-Token':data.token,'Content-Type':'application/json'},body:JSON.stringify(form)});if(!r.ok)throw Error();const result=await r.json();if(result.error)return alert(result.error);$('dialog').close();refresh()}catch{alert('提交失败，请核对最新状态')}finally{$('confirm').disabled=false}}
 refresh();setInterval(refresh,2000)

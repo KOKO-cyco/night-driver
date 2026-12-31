@@ -1,6 +1,6 @@
 # night_driver 团队模式
 
-在 Git 仓库根目录运行。依赖 Python 3.10+、Git、支持 --restricted 的 Claude Code 和 bubblewrap。用实际项目的验收命令替换下面的示例。
+在 Git 仓库根目录运行。依赖 Python 3.10+、Git、支持 --restricted、stream-json 和 MCP 的 Claude Code、bubblewrap 和 prlimit。用实际项目的验收命令替换下面的示例。
 
 ```bash
 ~/night-driver/night_driver.py --team --task-file ~/task.md --check 'make test' --until 08:30
@@ -9,13 +9,40 @@
 ~/night-driver/night_driver.py --resume-team RUN_ID --hours 3
 ```
 
-- --dry-run 只预览。--max-rounds 限制累计批次，恢复时可提高。--round-timeout 是单次调用或单个测试的秒数上限。
+- --dry-run 只预览。--max-rounds 限制累计批次，恢复时可提高。团队默认 2700 秒提醒保存，5400 秒硬超时。可指定 --soft-timeout 和 --hard-timeout。项目截止时间仍优先。
 - 默认复制当前已跟踪文件的工作区内容，包括未提交修改。子模块、未跟踪文件和忽略文件默认不复制。用 --include 相对路径 明确加入需要的文件或目录，注意避开密钥。副本没有 .git。
-- 项目经理按具体文件分派任务，最多三名研发并行。每批完整合并后再测试、QA 审查和经理复核。各岗位按需启动，按角色复用会话。只有研发可以编辑文件，越界修改会导致整批退回。
-- 可重复指定 --check。命令共用一个临时测试副本，使用 Bash 和 pipefail。文件系统只读，测试目录和临时目录可写。网络与主机文件读取仍可用，仅运行可信项目和命令。恢复时重新传 --check 会替换整组命令。
-- 未通过会返工。异常、重复无进展或需要决策时暂停。退出码 0 表示完成，2 表示暂停或参数有误。停止后从最近保存的阶段重跑，未合并的修改不会保留。
+- 项目经理维护最多 32 项的计划，按文件和 depends_on 调度。三个研发槽独立领取工作，经理和 QA 各占一个槽，最多五个并发 Claude 调用。经理默认每 300 秒巡检，可用 --manager-interval 改动。空闲、超时预警和缺陷也会触发巡检，可能增加费用。
+- 研发和 QA 可编写脚本，使用 mcp__night__bash 在各自离线 bubblewrap 环境自测。默认仅挂载只读系统工具、部分 Mino 工具链和 Node，工作目录 /workspace，临时目录每次命令独立。使用无窗口模拟器，截图要写进工作目录。提前准备离线依赖。只运行可信项目。
+- 每项独立生成 patches/ 下的补丁。仅提交声明的普通文件，驱动在干净副本复跑 self_test 后逐项合入。失败默认重试一次，其余任务继续。阻塞时保留进度，--resume-team 只重新调度未完成项。
+- QA 可提前测试已合入模块。缺陷须在新版本复测关闭。最终 --check 命令共用独立副本，使用 Bash 和 pipefail，QA 副本不合入。恢复时明确传 --check 会替换整组命令。
+- 退出码 0 表示完成，2 表示暂停或参数有误。
 
-运行目录为 ~/.night_driver/runs/RUN_ID/。state.json 保存看板，inbox.md 是老板信箱，boss.md 用于填写老板指示，下一次角色调用会读取。技术升级和牛马模式终审可唤醒原始 Codex 会话。查看 final_report.txt、evidence.json 和各阶段的 .out、.err 日志。日志、会话和 Git 对象可能包含项目内容，注意保密及磁盘占用。
+## 派单和自动纠错
+
+- 经理通过 jobs 派单。驱动验证任务和依赖，已有 ID 保留原任务，重试和转派通过 actions 单独处理。看板的派单回读来自写入后重新读取的队列，列出新增和保留的编号。仅有口头承诺时不计新增。
+- 单一 JSON 代码块前后可带说明。格式错误或工具调用无凭证时，同一岗位在当前工作区最多追加两次纠正调用，可能额外消耗额度。看板岗位详情显示最近一次校验异常。驱动不会执行回复文本中的模拟工具调用。
+- 团队子进程设置 ENABLE_TOOL_SEARCH=false，直接暴露允许的工具。研发提交仍须有沙箱命令记录，且驱动独立复跑自测。
+- 每批 QA 在有研发工作但没有新模块可测时可兼任一次只读策划。设计方案和用例写入看板并通知经理，不能替代 QA 实测。有新模块时优先测试。
+
+## 调度与恢复
+
+```bash
+~/night-driver/night_driver.py --run-id RUN_ID --role all --message '核对最新接口'
+~/night-driver/night_driver.py --run-id RUN_ID --role dev1 --action urgent --message '优先处理阻塞'
+~/night-driver/night_driver.py --run-id RUN_ID --role dev1 --action pause
+~/night-driver/night_driver.py --run-id RUN_ID --role dev2 --action assign --job TASK_ID
+~/night-driver/night_driver.py --run-id RUN_ID --role dev1 --action resume
+~/night-driver/night_driver.py --run-id RUN_ID --role dev3 --action retry --job TASK_ID
+~/night-driver/night_driver.py --run-id RUN_ID --checkpoints
+~/night-driver/night_driver.py --run-id RUN_ID --restore TREE --output /tmp/new-directory
+~/night-driver/night_driver.py --run-id RUN_ID --clean-work
+```
+
+消息在调用中通过标准输入投递，空闲岗位下次启动接收。已送达依据客户端回显，已读、接受、拒绝、完成依据模型明确 ACK。紧急指令可能等待当前工具结束，强制中断请用暂停。无响应和疑似卡死依据输出间隔估算。
+
+默认每 60 秒保存研发和 QA 工作树，可设置 --snapshot-interval。项目经理保留只读会话和日志。中断后同一基线恢复原工作树，基线变化时仅尝试重放任务文件，冲突可导出历史版本人工核对。机器掉电可能损失最后一次保存后的编辑。快照包括生成物，Git 对象去重，默认剩余空间低于 512 MiB 暂停，可用 --min-free-mb 调整。--checkpoints 显示占用和快照。--clean-work 仅在交付后清理工作副本，保留日志、补丁和历史对象，长期归档请备份整个运行目录。
+
+运行目录为 ~/.night_driver/runs/RUN_ID/。state.json 保存看板，inbox.md 是老板信箱，boss.md 用于填写老板指示，新版活动会话会轮询更新。技术升级和牛马模式终审可唤醒原始 Codex 会话。查看 final_report.txt、evidence.json 和各阶段的 .out、.err 日志。日志、会话和 Git 对象可能包含项目内容，注意保密及磁盘占用。
 
 全部验收通过才会输出 accepted.patch。回到原仓库审阅并检查补丁，有冲突时先核对工作区变化。若原本就满足需求，补丁可为空。
 
@@ -30,7 +57,7 @@ git apply "$patch"
 
 运行 `~/night-driver/night_driver.py --web` 并打开 http://127.0.0.1:8765 。远程开发时转发 TCP 8765 到本机。可选 `--ceo-session <Codex 会话 UUID>`，未选择项目时显示该会话。浏览看板不会唤醒模型，确认继续原团队会启动调度。每两秒刷新，工作中表示岗位调用仍在执行，长时间没有新输出时应结合日志判断。选择团队后，CEO 公开进度来自该项目的发起会话，可能包含该会话处理的其他任务。
 
-团队任务详情包括研发分工、最近工具调用和汇报。工具调用仅说明发起过操作。QA 执行验收命令时由 Python 驱动代为运行。记录来自新版本 --team，旧单会话任务不显示。
+团队任务详情包括研发分工、最近工具调用和汇报。工具调用仅说明发起过操作。QA 可主动运行测试，固定验收命令由驱动独立运行。记录来自新版本 --team，旧单会话任务不显示。
 
 批准、驳回及指令追加到运行目录 decisions.jsonl，后续角色调用会收到这些内容。已启动的调用不会被打断，暂停后可从看板继续原团队或使用 --resume-team。只在可信的本机环境运行，能访问该端口的本机用户可查看内容及提交批示，不要公开端口。
 
