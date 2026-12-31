@@ -215,3 +215,76 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(s["qa_design"]["cases"], "steps")
         self.assertIn("文本假调用", s["diagnostics"]["dev1"]["error"])
         self.assertIn("pm", s["diagnostics"])
+
+    @unittest.skipUnless(shutil.which("bwrap"), "requires bubblewrap")
+    def test_session_rebuild_and_fallback(self):
+        cli = self.home / ".local/bin/claude"
+        cli.write_text(
+            FAKE.replace('for c in "abcd"', 'for c in "d"')
+            .replace('["a"] if c=="d" else []', "[]")
+            .replace(
+                '    stamp("start "+key)',
+                """
+    counter=home/"count"
+    n=int(counter.read_text()) if counter.exists() else 0
+    counter.write_text(str(n+1))
+    if n<3:
+        print(json.dumps(dict(type="result",result="<invoke>not executed</invoke>",session_id="broken")))
+        sys.exit()
+    if n==3:
+        assert "--resume" not in sys.argv
+        print(json.dumps(dict(type="result",result=json.dumps(dict(action="run_command",cwd=".",command="echo d > d && cat d")),session_id="new")))
+        sys.exit()
+    assert context["execution"]["rc"]==0 and "d" in context["execution"]["output"]
+    print(json.dumps(dict(type="result",result=json.dumps(dict(report="done",self_test="grep d d")),session_id="new")))
+    sys.exit()""",
+            )
+        )
+        self.driver("--team", "--task-file", str(self.home / "task"), "--check", "grep d d", "--hours", ".01")
+        (root,) = (self.home / ".night_driver/runs").iterdir()
+        s = json.loads((root / "state.json").read_text())
+        self.assertEqual(s["sessions"]["dev1"], "new")
+        self.assertEqual((root / "preview/d").read_text(), "d\n")
+        self.assertEqual((root / "release/d").read_text(), "d\n")
+        self.assertTrue(any(p["reason"] == "重建会话" for p in work.records(root / "checkpoints.jsonl")))
+
+    @unittest.skipUnless(shutil.which("bwrap"), "requires bubblewrap")
+    def test_continuous_design_and_specialist(self):
+        config = self.home / "company.json"
+        config.write_text(
+            json.dumps(
+                dict(idle_interval=1, specialists={"lead": "接口审查"}, max_concurrent=4, developers=1)
+            )
+        )
+        cli = self.home / ".local/bin/claude"
+        cli.write_text(
+            FAKE.replace('for c in "abcd"', 'for c in "a"')
+            .replace('    stamp("start "+key)', '    stamp("start "+key)\n    time.sleep(5)')
+            .replace("test -f d", "test -f a")
+            .replace('"proposal":"flow"', '"proposal":"flow"+str(time.time())')
+            .replace(
+                'elif prompt.startswith("你是值班"):',
+                """elif prompt.startswith("你是待命"):
+    stamp("review")
+    ans={"proposal":"interface review","evidence":"a"}
+elif prompt.startswith("你是值班"):""",
+            )
+        )
+        self.driver(
+            "--team",
+            "--task-file",
+            str(self.home / "task"),
+            "--team-config",
+            str(config),
+            "--check",
+            "grep a a",
+            "--hours",
+            ".02",
+        )
+        (root,) = (self.home / ".night_driver/runs").iterdir()
+        self.assertGreaterEqual(len(work.records(root / "designs.jsonl")), 2)
+        self.assertIn("review", (self.home / "trace").read_text())
+        s = json.loads((root / "state.json").read_text())
+        self.assertIn("lead", s["roster"])
+        self.assertNotIn("waiting_ceo", s)
+        self.assertTrue((root / "working").is_dir())

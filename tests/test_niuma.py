@@ -73,11 +73,9 @@ class QualityTests(unittest.TestCase):
             self.team.ask.return_value = '{"board":"verified","done":true}'
             self.team.review()
             self.team.ask.return_value = '{"pass":false,"report":"missing edge"}'
-            if attempt == 2:
-                with self.assertRaisesRegex(InterruptedError, "CEO"):
-                    self.team.audit()
-            else:
-                self.team.audit()
+            self.team.audit()
+        self.assertIn("internal_review", self.team.s)
+        self.assertNotIn("waiting_ceo", self.team.s)
         self.assertFalse(self.output.exists())
 
     def test_bad_response(self):

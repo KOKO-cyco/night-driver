@@ -52,7 +52,7 @@ class OwnerTests(unittest.TestCase):
 
     def test_route_to_original_session_and_wait(self):
         with self.assertRaises(InterruptedError):
-            decisions.request(self.state, dict(category="技术路线调整", question="Do not forward raw data"))
+            decisions.request(self.state, dict(category="架构重构", question="Do not forward raw data"))
         key = self.state["waiting_ceo"]
         team = night_team.Team.__new__(night_team.Team)
         team.mutex = threading.RLock()
@@ -112,7 +112,7 @@ class OwnerTests(unittest.TestCase):
     def test_retry_when_owner_bound_after_pause(self):
         self.state["ceo_session"] = None
         with self.assertRaises(InterruptedError):
-            decisions.request(self.state, dict(category="技术路线调整", question="Review"))
+            decisions.request(self.state, dict(category="架构重构", question="Review"))
         team = night_team.Team.__new__(night_team.Team)
         team.mutex = threading.RLock()
         team.root, team.s = self.root, self.state

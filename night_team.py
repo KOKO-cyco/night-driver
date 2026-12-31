@@ -2,22 +2,24 @@
 import fcntl
 import json
 import os
-from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import threading
 import time
 import uuid
+from pathlib import Path
 
-import night_driver as driver
+import night_company as company
 import night_decisions as decisions
+import night_driver as driver
 import night_queue as scheduler
-import night_work as work
 import night_sandbox
-from night_runtime import Stream, RolePaused, configure
-
+import night_versions as versions
+import night_work as work
+from night_runtime import RolePaused, Slots, Stream, configure
 
 PLAN = """你是项目经理。阅读代码、任务、看板、老板指示与验收证据。挑出未完成项，明确各方向责任与验收条件。
 尽量提前拆出可执行任务队列，为每项指定明确自测和交付标准。
@@ -91,9 +93,15 @@ class Team:
         self.repo = folder / "objects.git"
         self.work = folder / "work"
         self.stop = threading.Event()
+        self.chat_waiting = threading.Event()
         self.mutex = threading.RLock()
         self.locations = {}
         self.interrupts = set()
+        self.options = state["options"]
+        self.slots = Slots(self)
+        self.checked = set()
+        self.session_keys = {}
+        self.devs = tuple(r for r in state["roster"] if r.startswith("dev"))
         self.interval = args.snapshot_interval
         self.manage_interval = args.manager_interval
         self.min_free = args.min_free_mb * 1024 ** 2
@@ -175,7 +183,7 @@ class Team:
                 action = msg["action"]
                 if action in ("message", "urgent"):
                     continue
-                roles = work.ROLES if msg["role"] == "all" else [msg["role"]]
+                roles = company.roster(s) if msg["role"] == "all" else [msg["role"]]
                 for role in roles:
                     status = "已执行"
                     if action in ("pause", "resume"):
@@ -190,7 +198,14 @@ class Team:
                                 j["assigned"] = role
                             else:
                                 status = "拒绝"
+                        elif msg["sender"] == "项目经理" and j.get("last_retry") == [
+                            role,
+                            j.get("base"),
+                            j.get("error"),
+                        ]:
+                            status = "拒绝重复重试，请切换方案"
                         else:
+                            j["last_retry"] = [role, j.get("base"), j.get("error")]
                             j.update(state="ready", assigned=role, attempts=0)
                     work.receipt(self.root, msg["id"], role, status)
                 self.save()
@@ -269,7 +284,21 @@ class Team:
                 raise RolePaused(role)
             self.stop.wait(.5)
             self.controls()
-        return Stream(self, role, prefix, cwd, prompt).run(cmd, task)
+        if not prompt:
+            return Stream(self, role, prefix, cwd, prompt).run(cmd, task)
+        while True:
+            self.guard()
+            if self.chat_waiting.is_set():
+                self.stop.wait(0.2)
+            elif self.slots.acquire(timeout=0.5):
+                break
+        try:
+            self.controls()
+            if role in self.interrupts or self.s.get("paused_roles", {}).get(role):
+                raise RolePaused(role)
+            return Stream(self, role, prefix, cwd, prompt).run(cmd, task)
+        finally:
+            self.slots.release()
 
     def check(self, path, command, prefix, role):
         return self.execute(night_sandbox.command(path, command), path, prefix, role=role,
@@ -280,12 +309,50 @@ class Team:
 
     def answer(self, role, cwd, instruction, context):
         logs = []
-        for attempt in range(3):
+        attempt = commands = 0
+        while True:
             try:
                 raw = self.ask(role, cwd, instruction, context, logs)
                 answer = parse(raw)
+                if answer.get("action") == "run_command":
+                    if instruction not in (scheduler.DEV, QA, scheduler.EARLY, scheduler.DESIGN):
+                        raise ValueError("此岗位不允许执行命令")
+                    commands += 1
+                    if commands > 12:
+                        raise RuntimeError("本次命令兜底达到上限，需汇报进展")
+                    command = answer.get("command")
+                    sub = answer.get("cwd", ".")
+                    if (
+                        not isinstance(command, str)
+                        or not command.strip()
+                        or len(command) > 16384
+                        or not isinstance(sub, str)
+                        or Path(sub).is_absolute()
+                        or ".." in Path(sub).parts
+                    ):
+                        raise ValueError("需要非空 command 和副本内相对 cwd")
+                    prefix = self.root / f"{self.batch}-{uuid.uuid4().hex[:6]}-fallback-{role}"
+                    rc = self.check(
+                        cwd, "cd -- " + shlex.quote(sub) + " && ( " + command + "\n)", prefix, role
+                    )
+                    output = self.output(prefix)
+                    log = prefix.with_suffix(".commands")
+                    work.append(
+                        log, dict(command=command, cwd=sub, rc=rc, tail=output[-2000:], at=time.time())
+                    )
+                    logs.append(log)
+                    with self.mutex:
+                        self.s.setdefault("test_logs", {})[role] = log.name
+                        self.save()
+                    context = dict(context, execution=dict(command=command, rc=rc, output=output))
+                    continue
                 if instruction == PLAN or instruction.startswith(scheduler.MANAGE):
-                    scheduler.validate_plan(answer, context.get("queue", []), instruction == PLAN)
+                    scheduler.validate_plan(
+                        answer,
+                        context.get("queue", []),
+                        instruction == PLAN,
+                        self.devs if hasattr(self, "devs") else scheduler.DEV_ROLES,
+                    )
                 elif instruction == scheduler.DESIGN:
                     if not all(isinstance(answer.get(k), str) and answer[k].strip() for k in ("proposal", "cases")):
                         raise ValueError("策划需要 proposal 和 cases 两项文本")
@@ -304,23 +371,66 @@ class Team:
                     if type(answer.get(flag)) is not bool or not answer.get(detail):
                         raise ValueError(f"需要布尔值 {flag} 和说明 {detail}")
                 return answer
-            except (KeyError, TypeError, ValueError) as exc:
+            except (KeyError, TypeError, ValueError, RuntimeError) as exc:
                 reason = str(exc)[:500]
-                self.log(f"{role} 输出校验失败 {attempt+1}/3 {reason}")
+                attempt += 1
+                self.log(f"{role} 输出校验失败 {attempt}/5 {reason}")
                 with self.mutex:
-                    self.s.setdefault("diagnostics", {})[role] = dict(at=time.time(), error=reason, attempt=attempt+1)
+                    self.s.setdefault("diagnostics", {})[role] = dict(
+                        at=time.time(), error=reason, attempt=attempt
+                    )
+                    if attempt == 3 or isinstance(exc, RuntimeError):
+                        self.s["sessions"].pop(self.session_keys.get(role, role), None)
                     self.save()
-                if attempt == 2:
+                if attempt == 3 and role != "pm":
+                    self.capture(role, cwd, "重建会话")
+                if attempt >= 5:
+                    with self.mutex:
+                        self.s["sessions"].pop(self.session_keys.get(role, role), None)
                     raise
-                context = dict(context, correction=f"上次未通过校验，原因是 {reason}。保留已完成工作，纠正问题后只返回一个完整 JSON 对象。不要输出解释或模拟调用。")
+                correction = f"校验失败 {reason}。保留工作，纠正后只返回完整 JSON 对象。"
+                if attempt >= 2 and role != "pm":
+                    correction += ' 可单独返回 {"action":"run_command","command":"pwd","cwd":"."}，查看结果后执行真正的自测。'
+                if attempt in (2, 4):
+                    try:
+                        correction += " 独立诊断结果 " + night_sandbox.probe(self.root, role)
+                    except (RuntimeError, subprocess.TimeoutExpired) as problem:
+                        correction += str(problem)
+                    if attempt == 4:
+                        work.append(
+                            self.root / "diagnosis.jsonl",
+                            dict(role=role, at=time.time(), reason=reason, probe=correction),
+                        )
+                context = dict(context, correction=correction)
 
     def ask(self, role, cwd, instruction, context, logs=None):
         if logs is None:
             logs = []
         s = self.s
-        session = s["sessions"].get(role)
-        editable = role in (*scheduler.DEV_ROLES, "qa") and instruction != scheduler.DESIGN
-        tools = "Read,Glob,Grep" + (",Write,Edit,mcp__night__bash" if editable else "")
+        if role not in self.checked:
+            try:
+                capability = night_sandbox.probe(self.root, role)
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                if role == "pm":
+                    raise RuntimeError("项目经理的只读通信自检失败") from exc
+                fallback = self.root / ("probe-" + role + ".fallback")
+                result = night_sandbox.run(cwd, fallback, "test -r . && test -w . && command -v bash", 10)
+                if result["isError"]:
+                    raise RuntimeError("此岗位的沙箱自检失败") from exc
+                capability = "MCP 自检失败，已验证结构化命令通道"
+            self.checked.add(role)
+            with self.mutex:
+                s.setdefault("capabilities", {})[role] = dict(at=time.time(), result=capability)
+                self.save()
+        key = role
+        if instruction in (scheduler.DESIGN, scheduler.EXPLORE):
+            key = role + "-planning"
+        elif instruction == QA:
+            key = "qa-final"
+        self.session_keys[role] = key
+        session = s["sessions"].get(key)
+        editable = role in (*self.devs, "qa") and instruction != scheduler.EXPLORE
+        tools = "Read,Glob,Grep" + (",Write,Edit" if editable else "")
         cmd = [self.claude, "-p", "--restricted", "--strict-mcp-config", "--tools", tools,
                "--permission-mode", "acceptEdits", "--output-format", "stream-json", "--verbose",
                "--input-format", "stream-json", "--replay-user-messages"]
@@ -329,15 +439,28 @@ class Team:
         if s["model"]:
             cmd += ["--model", s["model"]]
         prefix = self.root / f"{self.batch}-{uuid.uuid4().hex[:6]}-{role}"
-        if editable:
-            configure(cmd, cwd, prefix)
-        guidance = ""
+        configure(cmd, cwd, prefix, role, editable)
+        with self.mutex:
+            guidance = (
+                company.GUIDE
+                + "你的岗位 "
+                + role
+                + "\n"
+                + json.dumps(company.directory(s), ensure_ascii=False)
+            )
+        guidance += (
+            "\n近期沟通 "
+            + json.dumps(company.visible(company.history(self.root), role)[-6:], ensure_ascii=False)[:6000]
+        )
+        guidance += "\n团队知识 " + driver.read_text(self.root / "knowledge.md")[-4000:]
         if role == "pm" and s.get("niuma"):
             if s.get("follow_up"):
                 guidance = "\n原项目范围（以最新任务和批示为准）\n" + driver.read_text(self.root / "task.md")
             guidance += QUALITY + "\n最近复核记录（历史意见按当前证据判定是否已解决）\n" + json.dumps(
                 s.get("audits", [])[-4:], ensure_ascii=False)
         if editable:
+            guidance += '\n无法直接调用 Bash 时单独输出 {"action":"run_command","command":"实际命令","cwd":"."} 等待驱动返回执行结果。'
+        if editable and instruction != scheduler.DESIGN:
             guidance += "\n使用离线沙箱 mcp__night__bash，工作目录 /workspace，与当前目录共享项目文件。用相对路径。必须实际执行测试并检查结果。使用原生 tool_use，禁止把 <invoke> 或工具参数作为文本发出。"
         prompt = (instruction + guidance + "\n任务原文（当前工作目录是独立副本，使用相对路径）\n" + self.task +
                   "\n老板指示\n" + driver.read_text(self.root / "boss.md") +
@@ -347,13 +470,20 @@ class Team:
                 AUDIT: "主动寻找遗漏和可验证的优化点", QA: "检查代码差异、测试日志与验收条件"}.get(instruction)
         if instruction.startswith(scheduler.MANAGE):
             task = "检查进度、接口和阻塞，协调分派"
+        if instruction == scheduler.EXPLORE:
+            task = "交叉检查并向经理申请任务"
         if instruction == scheduler.DESIGN:
             task = "兼任策划，设计内容与验收用例"
         if instruction == scheduler.EARLY:
             task = "独立测试已合入模块"
         if instruction == scheduler.DEV:
             task = context["task"] + " · " + ", ".join(context["files"])
-        rc = self.execute(cmd, cwd, prefix, prompt, task)
+        try:
+            rc = self.execute(cmd, cwd, prefix, prompt, task)
+        except (TimeoutError, RolePaused):
+            with self.mutex:
+                s["sessions"].pop(key, None)
+            raise
         if rc:
             raise RuntimeError(f"{role} 调用失败，见 {prefix}.err 和 .out")
         result = {}
@@ -376,7 +506,7 @@ class Team:
         if result.get("is_error") or not result.get("result"):
             raise RuntimeError(f"{role} 无有效回复，见 {prefix}.out")
         with self.mutex:
-            s["sessions"][role] = result["session_id"]
+            s["sessions"][key] = result["session_id"]
             s["total_cost_usd"] += float(result.get("total_cost_usd") or 0)
             self.save()
         if editable:
@@ -387,6 +517,14 @@ class Team:
                 with self.mutex:
                     s.setdefault("test_logs", {})[role] = log.name
                     self.save()
+            if instruction == scheduler.DESIGN:
+                return result["result"]
+            try:
+                request = json.loads(result["result"].strip())
+                if isinstance(request, dict) and request.get("action") == "run_command":
+                    return result["result"]
+            except ValueError:
+                pass
             if result.get("permission_denials") and not commands:
                 raise ValueError("工具权限被拒绝，请使用允许的 mcp__night__bash")
             if placeholder and not commands:
@@ -398,7 +536,7 @@ class Team:
                     raise ValueError(f"night MCP 连接状态 {connection}，未收到执行记录")
                 reason = "调用无回执，请检查 command 参数和工具错误" if used else f"没有真实工具调用，MCP 状态 {connection or '未知'}"
                 raise ValueError(reason + "，请使用 mcp__night__bash 实际自测")
-            if role in scheduler.DEV_ROLES and not any(c["rc"] == 0 for path in logs for c in work.records(path)):
+            if role in self.devs and not any(c["rc"] == 0 for path in logs for c in work.records(path)):
                 last = work.records(logs[-1])[-1]
                 raise ValueError(f"沙箱命令全部失败，退出码 {last['rc']}，请检查日志并修复后重测")
         return result["result"]
@@ -406,7 +544,26 @@ class Team:
     def plan(self):
         s = self.s
         pm = self.checkout("pm")
-        answer = self.answer("pm", pm, PLAN, {k: s.get(k) for k in ("board", "qa", "reports", "error", "checks_ok", "checks", "bugs", "module_qa", "qa_design")})
+        answer = self.answer(
+            "pm",
+            pm,
+            PLAN,
+            {
+                k: s.get(k)
+                for k in (
+                    "board",
+                    "qa",
+                    "reports",
+                    "error",
+                    "checks_ok",
+                    "checks",
+                    "bugs",
+                    "module_qa",
+                    "qa_design",
+                    "internal_review",
+                )
+            },
+        )
         jobs = answer["jobs"]
         queue = scheduler.validate(jobs)
         s["board"] = answer["board"]
@@ -471,6 +628,8 @@ class Team:
         if not s.get("checks_ok") or s.get("qa", {}).get("pass") is not True:
             raise ValueError("验收证据不完整")
         (self.root / "accepted.patch").write_bytes(self.patch())
+        if (self.root / "objects.git").is_dir():
+            versions.publish(self.root, s["tree"], "release")
         s.pop("quality_retry", None)
         s.update(phase="done", status="completed")
 
@@ -483,14 +642,12 @@ class Team:
             s["quality_retry"] = dict(tree=s["tree"], count=count + 1)
             if count + 1 >= 3:
                 s.pop("quality_retry")
-                decisions.request(s, dict(category="反复返工", question=(
-                    "同一版本连续三次复核退回，请确认优化方向。\n" + s["board"][:1600])))
+                s["internal_review"] = "连续三次复核退回，请组织交叉审查，更换方案并提供新证据。"
             return
         s["recent"].append(s["tree"])
         if len(s["recent"]) >= 3:
-            decisions.request(s, dict(category="反复返工", question=(
-                "连续三批未通过，是否调整技术方案？请复核最近一次 QA 和看板。\n"
-                + str(s["qa"].get("evidence", ""))[:1600] + "\n" + str(s["board"])[:1200])))
+            s["internal_review"] = "连续三批未通过，请组织 Flash 内部讨论，切换到独立方案。"
+            s["recent"].clear()
 
     def audit(self):
         s = self.s
@@ -542,11 +699,20 @@ class Team:
         s = self.s
         key = s["waiting_ceo"]
         item = s["requests"][key]
+        if item["category"] in ("反复返工", "技术路线调整"):
+            s["internal_review"] = s["requests"].pop(key)["question"]
+            del s["waiting_ceo"]
+            self.save()
+            return
         if key in decisions.pending(self.root, s):
             self.save()
             if not item.get("delivery") or item.pop("retry_delivery", False):
                 item["delivery"] = decisions.notify(self.root, s, key)
-                if not s.get("ceo_session") or item["delivery"] == "入队失败，已保留待办":
+                if (
+                    not s.get("ceo_session")
+                    or item["delivery"] == "入队失败，已保留待办"
+                    or item["delivery"].startswith("冷却中")
+                ):
                     item["retry_delivery"] = True
                 self.log(f"CEO {item['category']} {item['delivery']}")
                 self.save()
@@ -560,9 +726,22 @@ class Team:
 
     def run(self):
         s = self.s
-        s.update(queue_version=1, driver_pid=os.getpid(), activity={}, status="running", until=str(self.deadline), stop_reason=None)
+        s.update(
+            queue_version=2,
+            driver_pid=os.getpid(),
+            activity={},
+            status="running",
+            until=str(self.deadline),
+            stop_reason=None,
+        )
+        self.work.mkdir(exist_ok=True)
+        working = self.root / "working"
+        if not working.exists() and not working.is_symlink():
+            working.symlink_to("work", target_is_directory=True)
         self.save()
         self.log(f"团队启动 {self.root}")
+        chat = threading.Thread(target=company.chat_loop, args=(self,), daemon=True)
+        chat.start()
         try:
             while s["phase"] != "done":
                 self.guard()
@@ -606,6 +785,8 @@ class Team:
             s.update(status="failed", stop_reason=str(e))
             raise
         finally:
+            self.stop.set()
+            chat.join(timeout=3)
             self.save()
             self.log(f"{s['status']} {s['stop_reason'] or ''}")
             (self.root / "final_report.txt").write_text(
@@ -692,6 +873,57 @@ def run(args):
     if s["phase"] in ("audit", "ceo") and (not s.get("niuma") or args.check):
         s["phase"] = "qa"
         s.pop("final_review", None)
+    defaults = dict(
+        max_concurrent=5,
+        developers=3,
+        auto_scale=False,
+        message_interval=1,
+        scheduler_interval=2,
+        idle_interval=15,
+        progress_interval=300,
+        stall_interval=180,
+        reply_timeout=90,
+        cooldown_minutes=30,
+        max_context_chars=8000,
+        preview_command="",
+        preview_html="",
+        specialists={},
+        name="",
+    )
+    config = json.loads(Path(args.team_config).read_text()) if args.team_config else {}
+    if not isinstance(config, dict) or set(config) - defaults.keys():
+        raise SystemExit("无效团队配置，见 night_team.md")
+    options = {**defaults, **s.get("options", {}), **config}
+    for key, value in defaults.items():
+        if type(options[key]) is not type(value) or (type(value) is int and options[key] < 1):
+            raise SystemExit("无效配置 " + key)
+    if options["max_context_chars"] < 512:
+        raise SystemExit("决策摘要至少 512 字符")
+    if options["developers"] > 32 or options["max_concurrent"] > 32 or len(options["specialists"]) > 24:
+        raise SystemExit("岗位或并发配置过大")
+    members = dict(pm="项目经理", qa="测试与策划")
+    for i in range(options["developers"]):
+        members[f"dev{i + 1}"] = f"研发 {chr(65 + i)}"
+    for role, desc in options["specialists"].items():
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9_]{1,23}", role)
+            or role in (*members, *company.ROOMS, "ceo", "test", "ci")
+            or role.startswith("dev")
+            or not isinstance(desc, str)
+        ):
+            raise SystemExit("无效专项岗位")
+        members[role] = desc
+    for job in s.get("queue", []):
+        for field in ("role", "assigned"):
+            role = job.get(field)
+            if role and role not in members and re.fullmatch(r"dev[0-9]+", role) and job["state"] != "merged":
+                members[role] = "恢复研发"
+    s.update(
+        options=options,
+        roster=members,
+        name=options["name"] or Path(s.get("cwd", "")).name,
+        model=s.get("model") or driver.DEFAULT_SUPERVISOR_MODEL,
+    )
     if args.dry_run:
         print(json.dumps(s, ensure_ascii=False, indent=2))
         print(PLAN + (QUALITY if s.get("niuma") else ""))

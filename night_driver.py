@@ -819,10 +819,12 @@ def main(argv=None):
     ap.add_argument("--round-timeout", type=int, default=DEFAULT_ROUND_TIMEOUT, help="单轮上限秒数，默认 2700")
     ap.add_argument("--soft-timeout", type=int, help="团队软超时秒数，默认沿用 round-timeout")
     ap.add_argument("--hard-timeout", type=int, help="团队硬超时秒数，默认 round-timeout 的两倍")
-    ap.add_argument("--snapshot-interval", type=int, default=60, help="工作快照间隔秒数")
-    ap.add_argument("--manager-interval", type=int, default=300, help="经理巡检间隔秒数")
+    ap.add_argument("--snapshot-interval", type=int, default=30, help="工作快照间隔秒数")
+    ap.add_argument("--manager-interval", type=int, default=60, help="经理巡检间隔秒数")
+    ap.add_argument("--team-config", help="团队配置 JSON 路径")
     ap.add_argument("--min-free-mb", type=int, default=512, help="低于此可用空间暂停团队")
-    ap.add_argument("--role", choices=["all","pm","qa","dev1","dev2","dev3"])
+    ap.add_argument("--role", help="岗位编号或 all")
+    ap.add_argument("--ceo-reply", metavar="ID")
     ap.add_argument("--action", choices=["message","urgent","pause","resume","retry","assign"], default="message")
     ap.add_argument("--message", default="")
     ap.add_argument("--job", default="")
@@ -839,7 +841,7 @@ def main(argv=None):
     ap.add_argument("--stop", action="store_true", help="写入全局停止标志，让 driver 在本轮后停止")
     ap.add_argument("--list", action="store_true", help="列出历史 run")
     ap.add_argument("--self-test", action="store_true", help="环境自检（不向目标会话发消息）")
-    ap.add_argument("--team", action="store_true", help="启动项目经理、最多三名研发和 QA")
+    ap.add_argument("--team", action="store_true", help="启动项目经理、研发团队和 QA")
     ap.add_argument("--niuma", action=argparse.BooleanOptionalAction, default=None,
                     help="牛马模式，经理深查后交由项目发起会话复核")
     ap.add_argument("--follow-up", help="配合 --resume-team 为已交付团队追加需求")
@@ -853,7 +855,16 @@ def main(argv=None):
     ap.add_argument("--verdict", choices=["批准", "驳回"])
     ap.add_argument("--note", default="")
     args = ap.parse_args(argv)
-    if args.clean_work or args.role or args.checkpoints or args.restore or args.message or args.job or args.action != "message":
+    if (
+        args.ceo_reply
+        or args.clean_work
+        or args.role
+        or args.checkpoints
+        or args.restore
+        or args.message
+        or args.job
+        or args.action != "message"
+    ):
         from pathlib import Path
         import night_work as work
         if not re.fullmatch(r"\d{8}-\d{6}-team-[a-f0-9]{6}", args.run_id or ""):
@@ -862,7 +873,15 @@ def main(argv=None):
         if not (root / STATE_NAME).is_file():
             ap.error("团队不存在")
         try:
-            if args.clean_work:
+            if args.ceo_reply:
+                import night_company as company
+                import night_decisions as decisions
+
+                state = json.loads((root / STATE_NAME).read_text())
+                if not state.get("ceo_session") or decisions.thread_id() != state["ceo_session"]:
+                    ap.error("需要原项目 CEO 会话")
+                company.reply(root, state, "ceo", args.ceo_reply, args.message)
+            elif args.clean_work:
                 work.clean_work(root)
                 print("已清理工作副本，保留历史快照和补丁")
             elif args.checkpoints:

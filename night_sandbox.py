@@ -1,12 +1,14 @@
 """Local stdio MCP tool. The model never gets an unrestricted shell."""
+import base64
 import json
-import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
+
+import night_company as company
 
 
 def command(work, script):
@@ -63,7 +65,7 @@ TOOL = dict(name="bash", description="Run Bash in an offline disposable Linux sa
                 "command": {"type": "string"}, "timeout": {"type": "integer", "maximum": 600}}})
 
 
-def serve(work, receipt):
+def serve(work, receipt, role="", editable=True):
     for line in sys.stdin:
         request = json.loads(line)
         if "id" not in request:
@@ -75,8 +77,24 @@ def serve(work, receipt):
             response["result"] = dict(protocolVersion=params["protocolVersion"], capabilities={"tools": {}},
                                       serverInfo={"name": "night", "version": "1.0"})
         elif method == "tools/list":
-            response["result"] = {"tools": [TOOL]}
-        elif method == "tools/call" and params.get("name") == "bash":
+            response["result"] = {"tools": ([TOOL] if editable else []) + (company.TOOLS if role else [])}
+        elif method == "tools/call" and role and params.get("name", "").startswith("team_"):
+            try:
+                value = company.call(
+                    receipt.parent, work, role, params["name"][5:], params.get("arguments", {})
+                )
+                if isinstance(value, bytes):
+                    content = dict(
+                        type="image",
+                        mimeType="image/png" if value.startswith(b"\x89PNG") else "image/jpeg",
+                        data=base64.b64encode(value).decode(),
+                    )
+                else:
+                    content = dict(type="text", text=json.dumps(value, ensure_ascii=False))
+                response["result"] = dict(content=[content])
+            except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
+                response["error"] = dict(code=-32602, message=str(exc))
+        elif method == "tools/call" and editable and params.get("name") == "bash":
             args = params.get("arguments", {})
             try:
                 response["result"] = run(work, receipt, args.get("command"), args.get("timeout", 180))
@@ -90,4 +108,40 @@ def serve(work, receipt):
 
 
 if __name__ == "__main__":
-    serve(Path(sys.argv[1]), Path(sys.argv[2]))
+    serve(
+        Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else "", sys.argv[4:] != ["ro"]
+    )
+
+
+def probe(root, role):
+    """Exercise the exact stdio transport in a disposable directory, never a submission."""
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        path = Path(tmp)
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        (path / "pixel.png").write_bytes(png)
+        script = "test -r pixel.png && cp pixel.png proof.png && pwd && for c in cc cmake make python3 node; do command -v $c || :; done"
+        if role == "pm":
+            script = "test -r pixel.png && pwd"
+        queries = [
+            dict(id=1, method="tools/call", params=dict(name="team_list")),
+            dict(id=2, method="tools/call", params=dict(name="bash", arguments=dict(command=script))),
+        ]
+        receipt = root / ("probe-" + role + ".commands")
+        proc = subprocess.run(
+            [sys.executable, __file__, tmp, str(receipt), role, "rw"],
+            input="".join(json.dumps(x) + "\n" for x in queries),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        try:
+            members, execution = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
+            if role not in json.loads(members["content"][0]["text"]) or execution["isError"]:
+                raise ValueError("MCP 或沙箱未通过")
+            if role != "pm" and (path / "proof.png").read_bytes() != png:
+                raise ValueError("图片读写异常")
+            return execution["content"][0]["text"][:500]
+        except (ValueError, KeyError, OSError) as exc:
+            raise RuntimeError(f"{role} 能力检查未通过，见 {receipt.name}") from exc

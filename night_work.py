@@ -30,14 +30,22 @@ def records(path):
 
 
 def send(root, role, text, action="message", sender="董事长", job=""):
-    if role not in (*ROLES, "all") or action not in ACTIONS:
+    members = ROLES
+    state = {}
+    if (root / "state.json").exists():
+        state = json.loads((root / "state.json").read_text())
+        members = state.get("roster", ROLES)
+    if role not in (*members, "all") or action not in ACTIONS:
         raise ValueError("无效岗位或操作")
-    if action in ("assign", "retry") and (not job or role not in ROLES[1:4]):
+    if action in ("assign", "retry") and (not job or not role.startswith("dev")):
         raise ValueError("需要任务 ID 和研发岗位")
     if not isinstance(text, str) or len(text) > 4000 or (action in ("message", "urgent") and not text.strip()):
         raise ValueError("请填写不超过 4000 字的消息")
     msg = dict(id=uuid.uuid4().hex[:12], role=role, text=text.strip(), action=action,
                sender=sender, job=job, at=time.time())
+    if sender == "董事长" and action in ("message", "urgent") and state.get("queue_version", 0) >= 2:
+        recipients = list(members) if role == "all" else [role]
+        append(root / "chat.jsonl", dict(msg, to=role, recipients=recipients, kind="instruction"))
     append(root / "messages.jsonl", msg)
     return msg
 
@@ -47,7 +55,7 @@ def mailbox(root):
     for event in records(root / "receipts.jsonl"):
         row = receipts.setdefault(event["id"], {})
         role, status = event["role"], event["status"]
-        stages = {"发送中": 1, "已送达": 2, "已读": 3, "接受": 4, "拒绝": 4, "完成": 5}
+        stages = {"发送中": 1, "已送达": 2, "已读": 3, "接受": 4, "拒绝": 4, "完成": 5, "已回复": 6}
         if stages.get(status, 0) >= stages.get(row.get(role), 0):
             row[role] = status
     return [dict(m, receipts=receipts.get(m["id"], {})) for m in records(root / "messages.jsonl")]

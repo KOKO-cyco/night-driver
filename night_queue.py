@@ -1,27 +1,34 @@
-"""Event-driven scheduling for one PM, one tester and up to three developers."""
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
-from pathlib import Path
+"""Event-driven scheduling with one task per active role."""
+
 import json
+import os
 import re
+import shutil
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
 
+import night_company as company
+import night_versions as versions
 import night_work as work
 from night_runtime import RolePaused
 
 DEV_ROLES = work.ROLES[1:4]
+EXPLORE = """你是待命的专项审查员。根据岗位分工检查同事接口、需求缺口和当前阻塞。只读，禁止扩大范围。
+只返回 JSON {"proposal":"给经理的具体建议或空字符串","evidence":"文件和依据"}。没有新发现时保持空建议。"""
 DEV = """你是研发。只修改分配的 files。遵守项目规范，禁止削弱验收。用 mcp__night__bash 编译、调试、
 运行生成脚本并自测。可用 Read 检查图片。测试产物写 build/ 或 /tmp。提交前必须在沙箱实际执行有意义的
 基础自测，失败先修复。返回 JSON {"report":"改动、自测证据、风险","self_test":"从仓库根目录可重复执行的模块自测命令"}。
 命令将在仅包含提交文件的独立干净副本再次执行。不要依赖其他研发尚未提交的代码。"""
 DESIGN = """你是兼任策划的 QA。当前没有新模块可测。结合任务、当前队列和老板指示，产出研发能直接采用的具体方案。
 游戏项目可写剧情、对白、关卡触发与玩法规则，其他项目设计用户流程、边界与异常情形。附可执行验收用例。
-仅做只读策划，不改代码，不声称已测试或降低验收要求。只返回 JSON {"proposal":"具体设计","cases":"步骤和预期"}。"""
+可在独立副本中编写测试、运行脚本、审查未合入的快照，不改生产代码，不声称已测试或降低验收要求。只返回 JSON {"proposal":"具体设计","cases":"步骤和预期"}。"""
 EARLY = """你是 QA。立即针对最新已合入的模块做独立测试，不等其他模块。用 mcp__night__bash 编译、
 复现、写测试、跑模拟器，必要时用 Read 审图。未集成模块请标明。输出 JSON
 {"evidence":"实测命令、结果、风险","bugs":[{"title":"缺陷标题","steps":"复现、预期和实际"}],"fixed":["复测已修复的缺陷编号"]}。"""
 MANAGE = """你是值班项目经理。检查实时进度、当前合入代码、接口冲突、超时、失败和 QA 缺陷，拆出下一批可并行事项。
-检查上次入队回执和 QA 策划。只新增有具体需求依据且尚未安排的工作，禁止重派已完成工作。阻塞时可发指令或把任务转给其他研发。
+可用 knowledge 字段补充已确认接口约定，用 priority 1 至 10 标记任务，依次为董事长紧急、阻塞、缺陷、核心、普通、质量、性能、测试、协助、补缺。检查上次入队回执和 QA 策划。只新增有具体需求依据且尚未安排的工作，禁止重派已完成工作。阻塞时可发指令或把任务转给其他研发。
 仅返回 JSON {"board":"需求完成情况和阻塞","jobs":[],"actions":[{"role":"dev1","action":"message","text":"协调意见","job":""}]}。
 action 可选 message 催促、urgent 插单、pause、resume、assign 转派或 retry 重试；后两者 job 必填任务 ID。
 重试只写 actions，jobs 不得包含已有编号。需要新增工作必须填 jobs，口头说明不算派单。不需要动作时返回空数组。不要越过 CEO 或董事长授权。"""
@@ -52,7 +59,14 @@ def validate(jobs, existing=()):
                     or any(part in ("", ".", "..", ".git") for part in name.split("/"))):
                 raise ValueError(f"无效相对路径 {name!r}")
         deps[key] = set(needs)
-        result.append(dict(id=key, task=task, files=files, depends_on=needs, state="ready", attempts=0))
+        priority = job.get("priority", 5)
+        if type(priority) is not int or not 1 <= priority <= 10:
+            raise ValueError("任务优先级必须为 1 至 10")
+        result.append(
+            dict(
+                id=key, task=task, files=files, depends_on=needs, state="ready", attempts=0, priority=priority
+            )
+        )
     done = set()
     while len(done) < len(deps):
         ready = {k for k, need in deps.items() if need <= done} - done
@@ -62,7 +76,7 @@ def validate(jobs, existing=()):
     return result
 
 
-def validate_plan(answer, existing, initial=False):
+def validate_plan(answer, existing, initial=False, developers=DEV_ROLES):
     if not isinstance(answer.get("board"), str) or not answer["board"].strip():
         raise ValueError("需要 board 文本")
     jobs = answer.get("jobs")
@@ -88,12 +102,18 @@ def validate_plan(answer, existing, initial=False):
     extra = validate(additions, existing)
     available = known | {j["id"] for j in extra}
     for a in actions:
-        if not isinstance(a, dict) or a.get("role") not in (*DEV_ROLES, "qa") or a.get("action") not in work.ACTIONS:
+        if (
+            not isinstance(a, dict)
+            or a.get("role") not in (*developers, "qa")
+            or a.get("action") not in work.ACTIONS
+        ):
             raise ValueError("无效调度岗位或动作")
         text = a.get("text", "")
         if not isinstance(text, str) or len(text) > 4000 or (a["action"] in ("urgent", "message") and not text.strip()):
             raise ValueError("调度消息须为 1 到 4000 字")
-        if a["action"] in ("retry", "assign") and (a.get("job") not in available or a["role"] not in DEV_ROLES):
+        if a["action"] in ("retry", "assign") and (
+            a.get("job") not in available or a["role"] not in developers
+        ):
             raise ValueError("重试和转派需指定有效任务 ID 和研发岗位")
     return extra, skipped
 
@@ -113,7 +133,12 @@ def confirm_dispatch(team, additions, skipped):
 def ready_job(jobs, role):
     done = {j["id"] for j in jobs if j["state"] == "merged"}
     busy = [Path(f) for j in jobs if j["state"] == "running" for f in j["files"]]
-    for j in jobs:
+    needed = {key for j in jobs if j["state"] == "ready" for key in j["depends_on"]}
+
+    def rank(j):
+        return min(j.get("priority", 5), 2 if j["id"] in needed else 10)
+
+    for j in sorted(jobs, key=rank):
         if j["state"] != "ready" or j.get("assigned", role) != role or not set(j["depends_on"]) <= done:
             continue
         if not any(p.is_relative_to(q) or q.is_relative_to(p) for p in map(Path, j["files"]) for q in busy):
@@ -123,14 +148,24 @@ def ready_job(jobs, role):
 def defects(s, report, tree):
     bugs = s.setdefault("bugs", [])
     for b in report.get("bugs", []):
-        if not isinstance(b, dict) or not b.get("title") or not b.get("steps"):
+        if not isinstance(b, dict) or not all(
+            isinstance(b.get(k), str) and b[k].strip() for k in ("title", "steps")
+        ):
             raise ValueError("缺陷需要标题和复现步骤")
         if not any(x["title"] == b["title"] and x["state"] == "open" for x in bugs):
-            bugs.append(dict(id=f"B{len(bugs)+1}", title=b["title"], steps=b["steps"],
-                             state="open", tree=tree))
+            bugs.append(
+                dict(
+                    id=f"B{len(bugs) + 1}",
+                    title=b["title"],
+                    steps=b["steps"],
+                    state="open",
+                    tree=tree,
+                    owner=b.get("owner") if b.get("owner") in company.roster(s) else "pm",
+                )
+            )
     for b in bugs:
-        if b["id"] in report.get("fixed", []) and b["tree"] != tree:
-            b.update(state="verified", verified=tree)
+        if b["state"] == "open" and b["id"] in report.get("fixed", []) and b["tree"] != tree:
+            b.update(state="verified", verified=tree, evidence=report.get("evidence", ""))
 
 
 def develop_one(team, role, job, base):
@@ -166,11 +201,17 @@ def develop_one(team, role, job, base):
 
 
 def inspect(team, role, tree, context):
+    if "points" in context:
+        tree = versions.combined(team.root, tree, context.pop("points"))
+    if "explore" in context:
+        cwd = team.checkout("review-" + role, tree)
+        return {"proposal_result": team.answer(role, cwd, EXPLORE, context)}
     cwd = team.checkout(role, tree)
     if role == "qa" and "planning" in context:
         try:
             return {"design": team.answer(role, cwd, DESIGN, context)}
         finally:
+            team.capture(role, cwd, "策划与试验")
             team.s.pop("qa_pending", None)
     if role == "pm":
         previews = {}
@@ -205,23 +246,67 @@ def finish(team, role, job, tree, future):
             job.update(state="merged", tree=s["tree"], report=report, error="")
             s["reports"].append(job["id"] + " " + report)
             team.log(f"合入 {job['id']} {patch.name}")
+        elif role == "ci":
+            s["integration"] = result
+            if result["ok"]:
+                s["preview"] = result
+            else:
+                s["manager_event"] = "ci-" + tree
+                for owner in set(result["jobs"].values()):
+                    work.send(
+                        team.root,
+                        owner,
+                        "集成未通过，请与经理核对 " + result["checks"][-1]["output"][-800:],
+                        sender="集成工程师",
+                    )
+        elif "proposal_result" in result:
+            proposal = result["proposal_result"]
+            if proposal.get("proposal"):
+                company.post(
+                    team.root,
+                    s,
+                    role,
+                    "pm",
+                    str(proposal["proposal"])[:3000] + " " + str(proposal.get("evidence", ""))[:800],
+                    "report",
+                )
         elif role == "qa" and "design" in result:
             result = result["design"]
+            previous = s.get("qa_design", {})
+            if previous.get("round") == s["round"] and all(
+                previous.get(k) == result[k] for k in ("proposal", "cases")
+            ):
+                return
             s["qa_design"] = dict(round=s["round"], proposal=result["proposal"], cases=result["cases"], at=time.time())
+            work.append(team.root / "designs.jsonl", s["qa_design"])
             team.log("QA 策划已保存，等待经理审阅")
         elif role == "qa":
             result = result["tested"]
             defects(s, result, tree)
+            for b in s["bugs"]:
+                if b["state"] == "open" and not b.get("notified") and b.get("owner", "pm") != "qa":
+                    company.post(
+                        team.root,
+                        s,
+                        "qa",
+                        b.get("owner", "pm"),
+                        (b["title"] + " " + b["steps"])[:8000],
+                        "report",
+                    )
+                    b["notified"] = True
             s["module_qa"] = dict(tree=tree, evidence=str(result["evidence"])[-3000:])
         else:
             jobs = s["queue"]
-            extra, skipped = validate_plan(result, jobs)
+            extra, skipped = validate_plan(result, jobs, developers=team.devs)
+            if isinstance(result.get("knowledge"), str) and result["knowledge"].strip():
+                with (team.root / "knowledge.md").open("a") as notes:
+                    print(result["knowledge"][:3000], file=notes)
             s["board"] = result["board"]
             jobs.extend(extra)
             s.pop("dispatch", None)
             confirm_dispatch(team, extra, skipped)
             for a in result.get("actions", []):
-                if a["role"] in (*DEV_ROLES, "qa"):
+                if a["role"] in (*team.devs, "qa"):
                     work.send(team.root, a["role"], a.get("text", ""), a["action"], "项目经理", a.get("job", ""))
     except Exception as e:
         team.log(f"{role} {type(e).__name__} {e}")
@@ -237,6 +322,24 @@ def finish(team, role, job, tree, future):
                     job["assigned"] = role
             else:
                 job["state"] = "ready" if job["attempts"] < 2 else "failed"
+                if team.s.get("diagnostics", {}).get(role, {}).get("attempt") == 5:
+                    others = [r for r in team.devs if r != role and not s.get("paused_roles", {}).get(r)]
+                    if others and job["state"] == "ready":
+                        job["assigned"] = min(
+                            others,
+                            key=lambda r: any(
+                                j.get("role") == r and j["state"] == "running" for j in s["queue"]
+                            ),
+                        )
+                    if job["state"] == "failed":
+                        company.post(
+                            team.root,
+                            s,
+                            role,
+                            "pm",
+                            f"{job['id']} 多次失败，请组织技术讨论并调整方案。{str(e)[:500]}",
+                            "report",
+                        )
         elif not isinstance(e, RolePaused):
             s.setdefault("management_errors", {})[role] = str(e)[-1000:]
     finally:
@@ -269,8 +372,13 @@ def run(team):
     inspected = s.get("module_qa", {}).get("tree")
     alerted = set()
     planning = None
-    planned = s.get("qa_design", {}).get("round") == s["round"]
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    options = team.options
+    next_design = next_idle = time.monotonic()
+    next_idle += options["idle_interval"]
+    next_review = time.monotonic() + options["progress_interval"]
+    integrated = s.get("integration", {}).get("tree")
+    reviews = {}
+    with ThreadPoolExecutor(max_workers=len(s["roster"]) + 1) as pool:
         try:
             while True:
                 team.controls()
@@ -283,12 +391,33 @@ def run(team):
                         inspected = None
                     busy = {v[0] for v in running.values()}
                     paused = {r for r, value in s.get("paused_roles", {}).items() if value}
-                    free = set(work.ROLES) - busy - paused
-                    for role in DEV_ROLES:
+                    now = time.monotonic()
+                    free = set(s["roster"]) - busy - paused
+                    if s.get("reports") and "ci" not in busy and integrated != s["tree"]:
+                        integrated = s["tree"]
+                        owners = {j["id"]: j["role"] for j in jobs if j["state"] == "merged"}
+                        running[pool.submit(versions.integrate, team, integrated, owners)] = (
+                            "ci",
+                            None,
+                            integrated,
+                        )
+                    if (
+                        options["auto_scale"]
+                        and sum(j["state"] == "ready" for j in jobs) > len(team.devs)
+                        and len(team.devs) < options["max_concurrent"]
+                    ):
+                        if shutil.disk_usage(team.root).free > team.min_free * 2 and os.getloadavg()[0] < (
+                            os.cpu_count() or 1
+                        ):
+                            name = next(f"dev{i}" for i in range(1, 34) if f"dev{i}" not in team.devs)
+                            s["roster"][name] = "临时研发"
+                            team.devs += (name,)
+                    for role in team.devs:
                         if role not in free:
                             continue
                         job = ready_job(jobs, role)
                         if job:
+                            free.discard(role)
                             tree = s["tree"]
                             job.update(state="running", role=role, attempts=job["attempts"]+1,
                                        attempt=f"{team.batch}-{role}-{uuid.uuid4().hex[:8]}", base=tree)
@@ -297,36 +426,97 @@ def run(team):
                     unfinished = [j for j in jobs if j["state"] != "merged"]
                     if planning in running and (s["tree"] != running[planning][2] or not unfinished):
                         team.interrupts.add("qa")
+                    if not unfinished:
+                        for active, (member, assigned, _) in running.items():
+                            if not assigned and member not in ("pm", "ci", "qa"):
+                                team.interrupts.add(member)
                     if not unfinished and not running:
                         break
                     if unfinished and "qa" in free and inspected != s["tree"] and s["reports"]:
                         inspected = s["tree"]
                         context = dict(reports=s["reports"][-5:], bugs=s.get("bugs", []))
                         running[pool.submit(inspect, team, "qa", inspected, context)] = ("qa", None, inspected)
-                    elif unfinished and "qa" in free and not planned and any(j["state"] == "running" for j in jobs):
-                        planned = True
-                        context = dict(planning=True, board=s["board"], jobs=[dict(id=j["id"], task=j["task"]) for j in jobs])
+                    elif (
+                        unfinished
+                        and "qa" in free
+                        and now >= next_design
+                        and any(j["state"] == "running" for j in jobs)
+                    ):
+                        next_design = now + options["idle_interval"]
+                        points = [
+                            (p, j["files"])
+                            for j in jobs
+                            if j["state"] == "running"
+                            if (p := s.get("snapshots", {}).get(j["role"])) and p["attempt"] == j["attempt"]
+                        ]
+                        context = dict(
+                            planning=True,
+                            points=points,
+                            previous=s.get("qa_design"),
+                            board=s["board"],
+                            jobs=[dict(id=j["id"], task=j["task"]) for j in jobs],
+                        )
                         planning = pool.submit(inspect, team, "qa", s["tree"], context)
                         running[planning] = ("qa", None, s["tree"])
+                    if unfinished and now >= next_idle and any(j["state"] == "running" for j in jobs):
+                        next_idle = now + options["idle_interval"]
+                        for role in free - {"pm", "qa"}:
+                            if reviews.get(role) == s["tree"]:
+                                continue
+                            reviews[role] = s["tree"]
+                            context = dict(explore=True, board=s["board"], role=s["roster"][role])
+                            running[pool.submit(inspect, team, role, s["tree"], context)] = (
+                                role,
+                                None,
+                                s["tree"],
+                            )
                     alerts = {j["attempt"] for j in unfinished if j.get("error") and j.get("attempt")}
                     alerts.update(a["log"] for a in s.get("activity", {}).values()
                                   if a.get("warning") and a["status"] == "running")
-                    if s["reports"] and any(r in free and not ready_job(jobs, r) for r in DEV_ROLES):
+                    if s["reports"] and any(r in free and not ready_job(jobs, r) for r in team.devs):
                         alerts.add("idle-" + s["tree"])
                     if s.get("qa_design", {}).get("round") == s["round"]:
-                        alerts.add("design")
+                        alerts.add("design-" + str(s["qa_design"]["at"]))
+                    if s.get("manager_event"):
+                        alerts.add(s["manager_event"])
+                    alerts.update(
+                        a["log"]
+                        for a in s.get("activity", {}).values()
+                        if a["status"] == "running"
+                        and time.time() - a.get("last_event", a["at"]) > options["stall_interval"]
+                    )
+                    if now >= next_review:
+                        alerts.add("review-" + str(now))
+                        next_review = now + options["progress_interval"]
                     alerts.update(b["id"] for b in s.get("bugs", []) if b["state"] == "open")
                     if unfinished and "pm" in free and (alerts-alerted or time.monotonic() >= next_pm):
                         alerted |= alerts
                         next_pm = time.monotonic() + team.manage_interval
-                        context = json.loads(json.dumps(dict(board=s["board"], queue=jobs, snapshots=s.get("snapshots", {}), bugs=s.get("bugs", []),
-                                                             activity=s.get("activity", {}), dispatch=s.get("dispatch"), qa_design=s.get("qa_design"), qa=s.get("module_qa"))))
+                        context = json.loads(
+                            json.dumps(
+                                dict(
+                                    board=s["board"],
+                                    queue=jobs,
+                                    integration=s.get("integration"),
+                                    snapshots=s.get("snapshots", {}),
+                                    bugs=s.get("bugs", []),
+                                    activity=s.get("activity", {}),
+                                    dispatch=s.get("dispatch"),
+                                    qa_design=s.get("qa_design"),
+                                    qa=s.get("module_qa"),
+                                )
+                            )
+                        )
                         running[pool.submit(inspect, team, "pm", s["tree"], context)] = ("pm", None, s["tree"])
                     if not running and unfinished:
-                        if not any(ready_job(jobs, role) for role in DEV_ROLES):
+                        if not any(ready_job(jobs, role) for role in team.devs):
                             raise InterruptedError("任务阻塞，已保留合入成果，恢复时仅重试未完成项")
                 if running:
-                    wait(running, timeout=.5, return_when=FIRST_COMPLETED)
+                    wait(
+                        running,
+                        timeout=min(options["scheduler_interval"], options["message_interval"]),
+                        return_when=FIRST_COMPLETED,
+                    )
                 else:
                     team.stop.wait(.5)
         finally:

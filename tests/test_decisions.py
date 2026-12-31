@@ -20,7 +20,18 @@ class RoutingTests(unittest.TestCase):
         for category, owner in decisions.OWNERS.items():
             with self.subTest(category=category):
                 with self.assertRaises(InterruptedError):
-                    decisions.request(self.state, dict(category=category, question="请选择"))
+                    decisions.request(
+                        self.state,
+                        dict(
+                            category=category,
+                            question="请选择",
+                            impact="project",
+                            attempts=["one", "two"],
+                            failure="blocked",
+                            recommendation="plan",
+                            evidence=["log"],
+                        ),
+                    )
                 (self.root / "state.json").write_text(json.dumps(self.state))
                 self.assertEqual(self.state["phase"], "plan")
                 self.assertFalse(self.state["jobs"])
@@ -45,7 +56,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(team.s["phase"], "dev")
         self.assertFalse(decisions.pending(self.root, self.state))
 
-    def test_third_failed_review_blocks_delivery(self):
+    def test_third_failed_review_stays_internal(self):
         team = Team.__new__(Team)
         team.root = self.root
         team.s = self.state
@@ -55,7 +66,7 @@ class RoutingTests(unittest.TestCase):
         (self.root / "evidence.json").write_text("{}")
         team.review()
         team.review()
-        with self.assertRaisesRegex(InterruptedError, "CEO"):
-            team.review()
+        team.review()
+        self.assertIn("internal_review", team.s)
         self.assertFalse((self.root / "accepted.patch").exists())
-        self.assertEqual(len(decisions.pending(self.root, team.s)), 1)
+        self.assertFalse(decisions.pending(self.root, team.s))

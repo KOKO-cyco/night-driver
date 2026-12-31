@@ -17,6 +17,7 @@ import uuid
 import night_driver as driver
 import night_decisions as decisions
 import night_work as work
+import night_company as company
 
 
 def tail(path, limit):
@@ -76,7 +77,7 @@ def runs():
 
 
 def tools(root, log):
-    if not re.fullmatch(r"\d+-[a-z]+-[0-9a-f]+-(?:[0-9a-f]+-)?(pm|dev[123]|qa)", log):
+    if not re.fullmatch(r"\d+-[a-z]+-[0-9a-f]+-(?:[0-9a-f]+-)?([a-z][a-z0-9_]{1,23})", log):
         return []
     result = []
     for event in records(tail(root / (log + ".out"), 350000)):
@@ -128,7 +129,25 @@ def snapshot(run, session):
     data["checkpoints"] = work.records(root / "checkpoints.jsonl")[-50:]
     data["disk_free"] = shutil.disk_usage(root).free
     data.update({k:s.get(k) for k in ("queue", "bugs", "paused_roles", "module_qa", "management_errors", "qa_design", "dispatch", "diagnostics")})
-    data["members"] = list(s.get("sessions", {}))
+    receipts = {}
+    for item in work.records(root / "receipts.jsonl"):
+        row = receipts.setdefault(item["id"], {})
+        if row.get(item["role"]) != "已回复":
+            row[item["role"]] = item["status"]
+    data["chat"] = [dict(e, receipts=receipts.get(e["id"], {})) for e in company.history(root)[-150:]]
+    data.update(
+        roster=company.roster(s),
+        rooms=company.ROOMS,
+        chat_active=s.get("queue_version", 0) >= 2,
+        builds=work.records(root / "builds.jsonl")[-10:],
+        released=(root / "accepted.patch").exists(),
+        designs=work.records(root / "designs.jsonl")[-8:],
+        knowledge=driver.read_text(root / "knowledge.md")[-5000:],
+    )
+    data.update(
+        {k: s.get(k) for k in ("chat_alerts", "capabilities", "integration", "preview", "name", "tree")}
+    )
+    data["members"] = list(dict.fromkeys(r.split("-")[0] for r in s.get("sessions", {})))
     data["niuma"] = bool(s.get("niuma"))
     data["audits"] = s.get("audits", [])
     data["follow_up"] = s.get("follow_up", "")
@@ -223,6 +242,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")
         self.send_header("Content-Length", str(len(body)))
@@ -239,6 +259,69 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/":
             return self.send_body(Path(__file__).with_suffix(".html").read_bytes(), "text/html")
+        if url.path == "/play":
+            try:
+                root = runs()[parse_qs(url.query)["run"][0]]
+                state = json.loads((root / "state.json").read_text())
+                play = state["preview"]["play"]
+                if not play or play != state["options"]["preview_html"]:
+                    return self.send_error(404)
+                content = company.file_bytes(root / "preview", play, 16 * 1024 * 1024)
+            except (KeyError, ValueError, OSError):
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header(
+                "Content-Security-Policy",
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
+            )
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+            return
+        if url.path in ("/asset", "/history", "/compare"):
+            q = parse_qs(url.query)
+            try:
+                root = runs()[q["run"][0]]
+                if url.path == "/history":
+                    return self.send_body(json.dumps(company.history(root)).encode())
+                name = q["name"][0]
+                if url.path == "/compare":
+                    state = json.loads((root / "state.json").read_text())
+                    versions = {x["tree"] for x in work.records(root / "builds.jsonl")} | {
+                        state["base"],
+                        state["tree"],
+                    }
+                    old = q.get("old", [state["base"]])[0]
+                    if name not in versions or old not in versions:
+                        raise ValueError
+                    with work.index(root, root, old) as git:
+                        return self.send_body(git("diff", "--stat", old, name)[:120000], "text/plain")
+                if name == "preview.patch":
+                    state = json.loads((root / "state.json").read_text())
+                    patch = work.delta(root, state["base"], state["preview"]["tree"], [])
+                    return self.send_body(patch, "application/octet-stream")
+                if name == "accepted.patch":
+                    return self.send_body(
+                        company.file_bytes(root, name, 128 * 1024 * 1024), "application/octet-stream"
+                    )
+                if name.startswith("shares/"):
+                    if not re.fullmatch(r"shares/[a-f0-9]{32}", name):
+                        raise ValueError
+                    value = company.file_bytes(root, name)
+                else:
+                    state = json.loads((root / "state.json").read_text())
+                    if name not in state.get("preview", {}).get("images", []):
+                        raise ValueError
+                    value = company.file_bytes(root / "preview", name)
+                mime = "application/octet-stream"
+                for magic, fmt in ((b"\x89PNG", "png"), (b"\xff\xd8", "jpeg"), (b"RIFF", "webp")):
+                    if value.startswith(magic):
+                        mime = "image/" + fmt
+                return self.send_body(value, mime)
+            except (ValueError, KeyError, OSError, RuntimeError):
+                return self.send_error(404)
         if url.path != "/api":
             return self.send_error(404)
         run = parse_qs(url.query).get("run", [""])[0]
@@ -255,10 +338,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         try:
             length = int(self.headers["Content-Length"])
-            if self.path not in ("/decision", "/resume", "/message") or not 0 < length <= 16384:
+            if self.path not in ("/decision", "/resume", "/message", "/chat") or not 0 < length <= 16384:
                 raise ValueError
             body = json.loads(self.rfile.read(length))
             root = runs()[body["run"]]
+            if self.path == "/chat":
+                state = json.loads((root / "state.json").read_text())
+                if state["status"] == "completed":
+                    return self.send_error(409)
+                if body["role"] == "ceo" and body.get("wake_ceo") is not True:
+                    return self.send_error(409)
+                msg = company.post(root, state, "董事长", body["role"], body["note"], "chair")
+                return self.send_body(json.dumps(msg).encode())
             if self.path == "/message":
                 state = json.loads((root / "state.json").read_text())
                 if state["status"] == "completed" or (state["status"] == "running" and not state.get("queue_version")):

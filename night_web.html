@@ -9,14 +9,24 @@
 .row small{margin:0}.row p{margin:0}.row details{margin-top:6px}.done{color:#007c60}
 #jobs,#events,#bugs,#points{overflow:auto;max-height:320px}#opsFeedback{color:#5745cf}
 @media(max-width:600px){.row{grid-template-columns:1fr 2fr}.row> :last-child{grid-column:2}}
+#chatBox{width:min(620px,94vw);padding:22px}#chatList{max-height:45vh;overflow:auto;margin:14px 0}
+#chatList article{max-width:85%;margin:8px 0;padding:10px 14px;background:#f1f4f8;border-radius:14px}
+#chatList .mine{margin-left:auto;background:#edeaff}#chatList p,#builds p{white-space:pre-wrap;overflow-wrap:anywhere}
+#gallery{display:flex;gap:12px;overflow:auto}#gallery img{height:148px;max-width:280px;object-fit:contain;border-radius:10px;background:#f6f7fa}
+#builds{max-height:360px;overflow:auto}#roomButtons,.chatbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#chatList small{display:block}#chatInfo{white-space:pre-line}#products a{color:#5045bb}
 </style>
 <header><div><span class="logo"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></span><b>夜班 · AI 团队</b><div class="grow"></div><span id="sync" class="tag">连接中</span><time id="clock"></time></div></header>
 <div id="err" role="alert"></div>
 <main><div class="bar"><div><h1>团队总览</h1><p id="project" class="muted"></p></div><div style="min-width:0;max-width:100%"><select style="max-width:100%" aria-label="历史团队" id="run"></select> <button class="primary" id="resume" hidden>继续原团队</button><div class="muted" id="dates"></div></div></div>
 <div class="stats" id="stats"></div>
-<div class="columns"><section><div class="head"><h2>成员动态</h2><small>选择成员查看详情</small></div><div id="staff"></div></section>
+<div id="roomButtons" style="margin-bottom:15px"></div>
+<div class="columns"><section><div class="head"><h2>成员动态</h2><small>点击成员私聊</small></div><div id="staff"></div></section>
 <div class="side"><section><div class="head"><h2 id="title"></h2><span id="badge"></span></div><div id="detail" class="pad"></div></section>
 <section><div class="head"><h2>决策中心</h2><button class="link" id="send">＋ 下达指令</button></div><div id="mail" class="pad scroll"></div><details id="notes" class="pad" hidden><summary>项目经理纪要</summary><div class="scroll" id="minutes"></div></details></section></div></div>
+<section class="wide" id="products"><div class="head"><h2>集成与成果</h2><small id="version"></small></div>
+<div class="pad"><button id="play" hidden>打开交互预览</button><div id="game"></div><div id="gallery"></div><div id="builds"></div>
+<details><summary>团队知识与策划历史</summary><p id="library"></p></details></div></section>
 <section class="wide"><div class="head"><h2>任务队列</h2><small id="progress"></small></div>
 <div class="pad"><p id="dispatchResult"></p><details id="planning"><summary>QA 策划与验收用例</summary><p id="designText"></p></details><div id="jobs"></div><details><summary id="bugTitle">缺陷跟踪</summary><div id="bugs"></div></details>
 <details><summary id="pointTitle">恢复点</summary><div id="points"></div></details></div></section>
@@ -28,15 +38,22 @@
 <div id="events"></div></div></section>
 <section class="wide"><div class="head"><h2>运行记录</h2><small id="phase"></small></div><div class="pad"><details><summary>原始任务与项目看板</summary><p id="board"></p></details><details id="auditLog" hidden><summary>牛马模式复核记录</summary><div id="audits" class="scroll"></div></details><div id="feed" class="scroll"></div></div></section>
 </main>
+<dialog id="chatBox"><div class="chatbar"><h2 id="chatTitle"></h2><button id="chatClose" style="margin-left:auto">关闭</button></div>
+<small id="chatInfo"></small><div id="chatList"></div><form id="chatForm"><textarea id="chatInput" rows="3" maxlength="4000" required placeholder="发送消息或追问进展"></textarea>
+<div class="chatbar"><button class="primary" id="chatSubmit">发送</button><small role="status" id="chatStatus"></small><a target="_blank" id="archive">全部历史</a></div></form></dialog>
 <dialog id="dialog"><h2 id="action"></h2><p id="question"></p><textarea rows="4" maxlength="2000" placeholder="填写具体要求，下一次角色调用时生效"></textarea><div id="quality" hidden><label><input type="checkbox" id="niuma"> <b>牛马模式</b></label><p class="muted">经理深查 → 发起项目的 Codex 会话终审 → 退回重验或批准交付。会增加调用和耗时。已交付项目可留空需求，仅复查现有功能。</p></div><p id="hint" class="muted">批示写入当前运行记录。暂停的团队需要手动恢复。</p><div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">确认提交</button></div></dialog>
 <script>
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const roles={ceo:['CEO','Codex','CE','#eee8ff','#7142cf'],pm:['项目经理','Claude','PM','#e3ebff','#3655bc'],dev1:['研发 A','Claude','A','#e1f4ff','#12618f'],dev2:['研发 B','Claude','B','#e1f4ff','#12618f'],dev3:['研发 C','Claude','C','#e1f4ff','#12618f'],qa:['测试 QA','Claude','QA','#dff7ec','#107356']}
+const baseRoles={ceo:['CEO','Codex','CE','#eee8ff','#7142cf'],pm:['项目经理','Claude','PM','#e3ebff','#3655bc'],dev1:['研发 A','Claude','A','#e1f4ff','#12618f'],dev2:['研发 B','Claude','B','#e1f4ff','#12618f'],dev3:['研发 C','Claude','C','#e1f4ff','#12618f'],qa:['测试 QA','Claude','QA','#dff7ec','#107356']}
 const labels={idle:'待命',empty:'未启动',running:'工作中',quiet:'暂无新事件',unknown:'状态未知',finished:'已结束',paused:'暂停',ready:'排队',merged:'已合入',completed:'已完成',timeout:'超时',interrupted:'已中断',failed:'失败',offline:'未关联'}
 const phases={snapshot:'准备副本',plan:'任务分派',dev:'并行开发',qa:'独立验收',review:'经理复核',audit:'经理深查',ceo:'发起人终审',done:'已交付'}
 const badge=s=>'<span class="tag '+esc(s)+'">'+esc(labels[s]||s)+'</span>',clock=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),age=n=>n>=60?Math.floor(n/60)+' 分 '+Math.floor(n%60)+' 秒':Math.max(0,Math.floor(n))+' 秒'
-let selected='ceo',data,form,busy=false
+let roles=baseRoles,channel,chatRun,selected='ceo',data,form,busy=false
 function render(d){
+ roles={ceo:baseRoles.ceo}
+ for(const [r,label] of Object.entries(d.roster||{}))roles[r]=baseRoles[r]||[esc(label),'Flash','+', '#edf5ff','#3655bc']
+ roles.ci=['持续集成','本地','CI','#eef2fb','#3655bc']
+ if(!roles[selected])selected='ceo'
  const now=Date.now()/1000,staff=d.staff,dec=d.decisions||[],items=Object.entries(d.inbox||{}),pending=items.filter(([k,v])=>v.owner!=='项目经理'&&!dec.some(x=>x.key===k))
  $('sync').className='tag running';$('sync').textContent='实时同步';$('clock').textContent=clock(now)
  $('project').textContent=d.cwd?(d.niuma?'牛马模式 · ':'')+d.cwd:'当前没有团队任务 · 启动 --team 后自动接入'
@@ -46,7 +63,7 @@ function render(d){
  const options=d.runs.map(r=>'<option value="'+esc(r)+'">'+esc(d.teams?.[r]?d.teams[r].title+' · '+(labels[d.teams[r].status]||d.teams[r].status)+' · '+r:r)+'</option>').join('')||'<option value="">暂无团队记录</option>'
  if($('run').innerHTML!==options){$('run').innerHTML=options;$('run').value=d.run||''}
  const count=Object.values(staff).filter(v=>v.status==='running').length
- $('stats').innerHTML=[['工作中',count+' <span>/ 6 人</span>'],['团队状态',labels[d.status]||'未知'],['当前批次',d.round??'—'],['待决策',pending.length]].map(([a,b])=>'<div class="stat"><small>'+a+'</small><div class="number">'+b+'</div></div>').join('')
+ $('stats').innerHTML=[['工作中',count+' <span>/ '+Object.keys(roles).length+' 岗</span>'],['团队状态',labels[d.status]||'未知'],['当前批次',d.round??'—'],['待决策',pending.length]].map(([a,b])=>'<div class="stat"><small>'+a+'</small><div class="number">'+b+'</div></div>').join('')
  $('staff').innerHTML=Object.entries(roles).map(([k,[name,model,abbr,bg,fg]])=>{
  const e=staff[k]||{},last=e.tools?.at(-1)
  return '<button data-role="'+k+'" class="role '+(selected===k?'selected':'')+'"><span class="avatar" style="background:'+bg+';color:'+fg+'">'+abbr+'</span><div class="grow"><b>'+name+'</b>　<small>'+model+'</small><small class="ellipsis">'+esc(last||e.task||'等待任务分派')+'</small></div>'+badge(d.paused_roles?.[k]?'paused':e.status||'idle')+'</button>'}).join('')
@@ -54,6 +71,7 @@ function render(d){
  $('title').textContent=roles[selected][0]+' · 工作详情';$('badge').innerHTML=badge(e.status||'idle')
  $('detail').innerHTML='<small>'+(live?'当前任务':'最近任务')+'</small><p>'+esc(e.task||'暂无活动记录')+'</p>'+
  (e.at?'<small>'+(selected==='ceo'?'最近会话事件 '+clock(e.at):live?'已运行 '+age(now-e.at):'结束于 '+clock(e.at)+' · 用时 '+age(e.seconds||0))+'</small>':'')+
+ (d.capabilities?.[selected]?'<details><summary>岗位自检</summary><p>'+esc(d.capabilities[selected].result)+'</p></details>':'')+
  (d.diagnostics?.[selected]?'<p>'+esc('最近校验异常 · '+clock(d.diagnostics[selected].at)+' · '+d.diagnostics[selected].error)+'</p>':'')+
  (live&&e.signal?'<small>'+esc(e.signal)+' · '+(e.warning?'已到软超时 · ':'')+'距硬超时 '+age(e.remaining)+'</small>':'')+
  (e.tests?.length?'<div class="line"><small>最近沙箱命令</small>'+e.tests.map(t=>'<details><summary>'+esc(t.command)+' · '+esc(t.rc)+'</summary><p>'+esc(t.tail)+'</p></details>').join('')+'</div>':'')+
@@ -63,6 +81,7 @@ function render(d){
  (e.report?'<div class="scroll"><small>研发汇报</small><p>'+esc(e.report)+'</p></div>':'')+
  (selected==='pm'&&d.board?'<p>'+esc(d.board)+'</p>':'')+
  (selected==='qa'&&d.qa?'<p>'+esc(d.qa.evidence)+'</p>':'')
+ renderCompany(d)
  renderQueue(d)
  $('send').disabled=!d.run||d.status==='completed'
  const notes=items.filter(([,v])=>v.owner==='项目经理')
@@ -82,7 +101,7 @@ function render(d){
  $('audits').innerHTML=(d.audits||[]).slice().reverse().map(a=>'<div class="line"><b>第 '+esc(a.batch)+' 批 · '+(a.role==='pm'?'项目经理':'CEO')+' · '+(a.pass?(a.role==='pm'?'上报 CEO':'批准'):'退回')+'</b>　'+esc(a.at)+'<p>'+esc(a.report)+'</p></div>').join('')
  $('phase').textContent=[d.waiting_ceo?'等待项目 CEO':phases[d.phase],d.stop_reason,d.run?'累计 $'+Number(d.total_cost_usd).toFixed(3):''].filter(Boolean).join(' · ')
  $('board').textContent=[d.task,d.follow_up,d.board,d.checks_ok==null?'':d.checks_ok?'验收命令通过':'验收命令失败'].filter(Boolean).join('\n\n')||'暂无任务'
- $('feed').innerHTML=(d.history||[]).slice().reverse().map(h=>'<div class="line"><time>'+clock(h.at)+'</time>　<b>'+roles[h.role][0]+'</b>　'+(h.status==='running'?'启动':labels[h.status])+'　'+esc(h.task)+'</div>').join('')||'<div class="muted line">等待首次团队运行</div>'
+ $('feed').innerHTML=(d.history||[]).slice().reverse().map(h=>'<div class="line"><time>'+clock(h.at)+'</time>　<b>'+(roles[h.role]?.[0]||esc(h.role))+'</b>　'+(h.status==='running'?'启动':labels[h.status])+'　'+esc(h.task)+'</div>').join('')||'<div class="muted line">等待首次团队运行</div>'
 }
 const who=k=>roles[k]?.[0]||k
 const states={message:'消息',urgent:'紧急',pause:'暂停',resume:'恢复',assign:'转派',retry:'重试'}
@@ -90,13 +109,13 @@ function updateHTML(id,value){if($(id).source!==value){$(id).innerHTML=value;$(i
 function renderQueue(d){
  const jobs=d.queue||[],bugs=d.bugs||[],points=d.checkpoints||[],done=jobs.filter(j=>j.state==='merged').length
  $('progress').textContent=jobs.length?'合入 '+done+' / '+jobs.length+' · '+Math.floor(done/jobs.length*100)+'%':'等待计划'
- updateHTML('jobs',jobs.map(j=>'<div class="row"><b>'+esc(j.id)+'</b><div><p>'+esc(j.task.slice(0,115))+'</p><details><summary>'+esc(who(j.assigned||j.role||'待分配'))+' · 尝试 '+j.attempts+' 次</summary><p>'+esc(j.task)+'</p><small>依赖 '+esc(j.depends_on.join(', ')||'无')+' · '+esc(j.files.join(', '))+'</small><p>'+esc(j.patch||'')+'</p></details><p class="warn">'+esc(j.error)+'</p></div><div>'+badge(j.state)+'</div></div>').join(''))
+ updateHTML('jobs',jobs.map(j=>'<div class="row"><b>'+esc(j.id)+'</b><div><p>'+esc(j.task.slice(0,115))+'</p><details><summary>'+esc(who(j.assigned||j.role||'待分配'))+' · 尝试 '+j.attempts+' 次</summary><p>'+esc(j.task)+'</p><small>依赖 '+esc(j.depends_on.join(', ')||'无')+' · '+esc(j.files.join(', '))+'</small><p>'+esc([j.patch,j.report].filter(Boolean).join(" · "))+'</p></details><p class="warn">'+esc(j.error)+'</p></div><div>'+badge(j.state)+'</div></div>').join(''))
  const receipt=d.dispatch
  $('dispatchResult').textContent=receipt?'最近派单回读 · '+clock(receipt.at)+' · 新增 '+(receipt.added.join('、')||'0 项')+(receipt.skipped.length?' · 保留原任务 '+receipt.skipped.join('、'):'')+' · 队列共 '+receipt.total+' 项':''
  $('planning').hidden=!d.qa_design
  $('designText').textContent=d.qa_design?[d.qa_design.proposal,d.qa_design.cases].join('\n\n'):''
  $('bugTitle').textContent='缺陷跟踪 · '+bugs.filter(b=>b.state==='open').length+' 项待处理'
- updateHTML('bugs',bugs.map(b=>'<div class="row"><b>'+esc(b.id)+'</b><p>'+esc(b.title+' · '+b.steps)+'</p><span>'+(b.state==='open'?'待修复':'已复测')+'</span></div>').join(''))
+ updateHTML('bugs',bugs.map(b=>'<div class="row"><b>'+esc(b.id)+'</b><p>'+esc(who(b.owner||'pm')+' · '+b.title+' · '+b.steps+' '+(b.evidence||''))+'</p><span>'+(b.state==='open'?'待修复':'已复测')+'</span></div>').join(''))
  $('pointTitle').textContent='最近恢复点 · 磁盘剩余 '+((d.disk_free||0)/2**30).toFixed(2)+' GiB'
  updateHTML('points',points.slice().reverse().map(p=>'<div class="line">'+esc(clock(p.at)+' · '+who(p.role)+' '+p.job+' · '+p.reason)+'<p>'+esc(p.tree)+'</p></div>').join(''))
  updateHTML('job',jobs.filter(j=>j.state!=='merged').map(j=>'<option value="'+esc(j.id)+'">'+esc(j.id)+'</option>').join(''))
@@ -116,13 +135,66 @@ $('ops').onsubmit=async e=>{
  $('instruction').value='';$('opsFeedback').textContent='已排队 · '+clock(Date.now()/1000);refresh()
  }catch{alert('发送失败，请刷新团队状态')}
 }
+function openChat(room){
+ channel=room;chatRun=data.run;$('chatInput').value='';$('chatStatus').textContent=''
+ $('chatBox').showModal();renderChat(data);$('chatInput').focus()
+}
+function renderChat(d){
+ if(!$('chatBox').open)return
+ if(chatRun!==d.run){$('chatBox').close();return}
+ const member=d.staff[channel],paused=d.status!=='running'||d.paused_roles?.[channel]||!d.chat_active
+ $('chatTitle').textContent=d.rooms[channel]||d.roster[channel]||'CEO · Codex'
+ $('chatInfo').textContent=[paused?'已保留消息，恢复到新版团队后处理':member?.task||'可发送消息',d.chat_alerts?.[channel],...(d.queue||[]).filter(j=>j.role===channel&&j.state==='running').map(j=>j.id+' · '+j.files.join('、'))].filter(Boolean).join('\n')
+ $('chatSubmit').disabled=d.status==='completed'
+ $('chatSubmit').textContent=channel==='ceo'?'发送并唤醒 Codex（消耗额度）':'发送'
+ $('archive').href='/history?run='+encodeURIComponent(d.run)
+ const box=$('chatList'),before=box.scrollHeight-box.scrollTop-box.clientHeight
+ const name=r=>d.roster[r]||r
+ const messages=(d.chat||[]).filter(m=>m.to===channel||(!d.rooms[m.to]&&m.sender===channel))
+ updateHTML('chatList',messages.map(m=>'<article class="'+(m.sender==='董事长'?'mine':'')+'"><small>'+esc(name(m.sender)+' → '+(d.rooms[m.to]||name(m.to))+' · '+clock(m.at))+'</small><p>'+esc(m.text)+'</p>'+
+ (m.file?'<a href="/asset?run='+encodeURIComponent(d.run)+'&name=shares/'+encodeURIComponent(m.file)+'" target="_blank">'+esc(m.path)+'</a>':'')+
+ (m.steps?'<p>'+esc(m.steps)+'</p>':'')+'<small>'+esc(Object.entries(m.receipts).map(([k,v])=>name(k)+' '+v).join(' / ')||(m.sender==='董事长'?'排队中':''))+'</small></article>').join('')||'<p>暂无对话</p>')
+ if(before<45)box.scrollTop=box.scrollHeight
+}
+$('chatClose').onclick=()=>$('chatBox').close()
+$('chatForm').onsubmit=async e=>{
+ e.preventDefault()
+ const note=$('chatInput').value.trim()
+ if(!note||data.run!==chatRun)return
+ try{const res=await fetch('/chat',{method:'POST',headers:{'X-Night-Token':data.token,'Content-Type':'application/json'},body:JSON.stringify({run:chatRun,role:channel,note,wake_ceo:channel==="ceo"})})
+ if(!res.ok)throw Error()
+ $('chatInput').value='';$('chatStatus').textContent='已入队';refresh()
+ }catch{$('chatStatus').textContent='发送失败，消息仍保留在输入框'}
+}
+function renderCompany(d){
+ updateHTML('roomButtons',Object.entries(d.rooms||{}).map(([k,v])=>'<button data-room="'+esc(k)+'">'+esc(v)+'</button>').join(''))
+ updateHTML('recipient','<option value="all">全员广播</option>'+Object.entries(d.roster||{}).map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join(''))
+ renderChat(d)
+ const run=encodeURIComponent(d.run),builds=d.builds||[],pv=d.preview
+ $('play').hidden=!pv?.play
+ const target='/play?run='+run+'&v='+pv?.tree
+ if($('game').dataset.target!==target){$('game').dataset.target=target;$('game').replaceChildren();$('play').textContent='打开交互预览'}
+ $('version').textContent='开发 '+(d.tree||'—').slice(0,8)+' · 预览 '+(pv?.tree||'—').slice(0,8)+' · '+(d.released?'已交付':'未交付')
+ updateHTML('gallery',(pv?.images||[]).map(name=>{const link='/asset?run='+run+'&name='+encodeURIComponent(name)+'&v='+pv.tree;return '<a target="_blank" href="'+link+'"><img loading="lazy" alt="'+esc(name)+'" title="'+esc(name)+'" src="'+link+'"></a>'}).join(''))
+ updateHTML('builds',(pv?'<a download="preview.patch" href="/asset?run='+run+'&name=preview.patch">下载预览补丁</a>　':'')+(d.released?'<a download="accepted.patch" href="/asset?run='+run+'&name=accepted.patch">下载交付补丁</a>':'')+
+ builds.map((b,i)=>'<div class="line"><a target="_blank" href="/compare?run='+run+'&name='+b.tree+(i?'&old='+builds[i-1].tree:'')+'">查看变更</a> · '+esc(clock(b.at)+' · '+b.tree.slice(0,8)+' · '+(b.ok?'检查通过':'检查失败')+' · '+b.seconds+' 秒')+'<details><summary>查看测试报告</summary>'+b.checks.map(c=>'<p>'+esc(c.command+' · '+c.rc+'\n'+c.output)+'</p>').join('')+'</details></div>').reverse().join('')||'等待首次集成')
+ $('library').textContent=[d.knowledge,...(d.designs||[]).map(x=>x.proposal+'\n'+x.cases)].filter(Boolean).join('\n\n')||'暂无记录'
+}
+$('play').onclick=()=>{
+ const game=$('game')
+ if(game.firstChild){game.replaceChildren();$('play').textContent='打开交互预览';return}
+ const frame=document.createElement('iframe')
+ frame.setAttribute('sandbox','allow-scripts');frame.src=game.dataset.target;frame.title='项目预览'
+ frame.style='width:100%;height:55vh;border:0';game.append(frame);$('play').textContent='关闭预览'
+}
+$('roomButtons').onclick=e=>{if(e.target.dataset.room)openChat(e.target.dataset.room)}
 async function refresh(){
  if(busy)return;busy=true
  try{const r=await fetch('/api?run='+encodeURIComponent($('run').value));if(!r.ok)throw Error();data=await r.json();render(data);$('err').textContent=''}
  catch{$('sync').className='tag failed';$('sync').textContent='连接中断';$('err').textContent='显示的是上次同步结果，正在重新连接'}
  finally{busy=false}
 }
-$('staff').onclick=e=>{let b=e.target.closest('[data-role]');if(b){selected=b.dataset.role;render(data)}}
+$('staff').onclick=e=>{let b=e.target.closest('[data-role]');if(b){selected=b.dataset.role;render(data);if(data.roster?.[selected]||selected==="ceo"&&data.ceo_session)openChat(selected)}}
 $('run').onchange=refresh
 const hint=$('hint').textContent
 $('resume').onclick=()=>{if(data.run===$('run').value)openForm('继续原团队')}
