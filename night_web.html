@@ -1,0 +1,67 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>夜班 · AI 团队看板</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.6 system-ui,sans-serif;background:#f5f6fa;color:#202339}header{background:#fff;border-bottom:1px solid #e3e5ef}main,header>div{max-width:1270px;margin:auto;padding:0 4%}header>div,.bar,.role,.actions{display:flex;align-items:center;gap:12px}header>div{height:72px}b{font-weight:620}header b{font-size:19px;letter-spacing:1px}.logo{background:#5344df;color:white;border-radius:11px;width:37px;height:37px;display:grid;place-items:center}.grow{flex:1}small,.muted,time{color:#71788d;font-size:13px}time,.number{font-variant-numeric:tabular-nums}main{padding-bottom:60px}.bar{justify-content:space-between;margin:30px 0 20px;flex-wrap:wrap}h1,h2,h3,p{margin:0}h1{font-size:26px;letter-spacing:-.6px}h2{font-size:17px}p{overflow-wrap:anywhere;white-space:pre-wrap}.stats,.columns{display:grid;gap:18px}.stats{grid-template-columns:repeat(4,1fr);margin-bottom:22px}.columns{grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);align-items:start}section,.stat{background:white;border:1px solid #e2e5ee;border-radius:16px;box-shadow:0 2px 3px #30385c03;min-width:0}.stat{padding:17px 21px}.number{font-size:27px;line-height:1.4;font-weight:650;margin-top:4px}.stat:first-child{background:#292951;color:white}.stat:first-child small{color:#cbccee}.stat:first-child span{color:#aba8dc;font-size:17px}.head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:19px 22px;border-bottom:1px solid #edf0f5}button,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #dce0ed;border-radius:9px;padding:8px 12px;max-width:100%}button,select{cursor:pointer}button:hover{background:#f5f4ff}button:focus-visible,select:focus-visible{outline:2px solid #6556ea}.role{width:100%;text-align:left;border:none;border-bottom:1px solid #eff0f6;border-radius:0;padding:17px 21px;min-height:82px}.role:last-child{border:none;border-radius:0 0 16px 16px}.selected{background:#f6f5ff;box-shadow:inset 3px 0 #6254ed}.avatar{display:grid;place-items:center;flex-shrink:0;border-radius:13px;width:42px;height:42px;font-size:13px;font-weight:700;letter-spacing:.3px}.role>div{min-width:0}.ellipsis{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}.tag{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:20px;background:#f0f2f7;color:#68718a;font-size:12px;white-space:nowrap}.tag:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.running,.completed{color:#007c60;background:#e2f8ef}.failed,.interrupted,.timeout{color:#bd4545;background:#ffebeb}.quiet,.paused{color:#9b620e;background:#fff2d6}.pad{padding:20px 22px}.pad small{display:block;margin:0 0 6px}.pad p{margin-bottom:14px}.line{border-top:1px solid #edf0f5;padding:12px 0;overflow-wrap:anywhere}.side{display:grid;gap:18px;min-width:0}.primary{background:#5545dc;color:white;border-color:#5545dc}.primary:hover{background:#4433cb}.actions{flex-wrap:wrap}textarea{width:100%;resize:vertical;margin:10px 0}.link{border:0;color:#5344df;padding:4px 6px}.scroll{max-height:315px;overflow:auto}dialog{max-width:min(550px,92vw);width:100%;border:none;border-radius:18px;padding:24px;color:inherit}dialog::backdrop{background:#17193166}dialog p{margin:12px 0;max-height:40vh;overflow:auto}.wide{margin-top:18px}summary{cursor:pointer}.warn{color:#bd4545}#err{background:#ffe2e2;text-align:center}#clock{white-space:nowrap}#run{max-width:100%}
+@media(max-width:820px){.columns{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:13px 16px}.number{font-size:22px}.bar{margin:20px 0 15px}.role{padding:14px}.head,.pad{padding:16px}header>div{height:62px}header b{font-size:16px}#clock{display:none}.avatar{height:36px;width:36px}.tag{padding:4px 7px}.role{gap:9px}}
+</style>
+<header><div><span class="logo"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></span><b>夜班 · AI 团队</b><div class="grow"></div><span id="sync" class="tag">连接中</span><time id="clock"></time></div></header>
+<div id="err" role="alert"></div>
+<main><div class="bar"><div><h1>团队总览</h1><p id="project" class="muted"></p></div><select aria-label="选择运行记录" id="run"></select></div>
+<div class="stats" id="stats"></div>
+<div class="columns"><section><div class="head"><h2>成员动态</h2><small>选择成员查看详情</small></div><div id="staff"></div></section>
+<div class="side"><section><div class="head"><h2 id="title"></h2><span id="badge"></span></div><div id="detail" class="pad"></div></section>
+<section><div class="head"><h2>决策中心</h2><button class="link" id="send">＋ 下达指令</button></div><div id="mail" class="pad scroll"></div></section></div></div>
+<section class="wide"><div class="head"><h2>运行记录</h2><small id="phase"></small></div><div class="pad"><details><summary>原始任务与项目看板</summary><p id="board"></p></details><div id="feed" class="scroll"></div></div></section>
+</main>
+<dialog id="dialog"><h2 id="action"></h2><p id="question"></p><textarea rows="4" maxlength="2000" placeholder="填写具体要求，下一次角色调用时生效"></textarea><p class="muted">批示写入当前运行记录。暂停的团队需要手动恢复。</p><div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">确认提交</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const roles={ceo:['CEO','Codex','CE','#eee8ff','#7142cf'],pm:['项目经理','Claude','PM','#e3ebff','#3655bc'],dev1:['研发 A','Claude','A','#e1f4ff','#12618f'],dev2:['研发 B','Claude','B','#e1f4ff','#12618f'],dev3:['研发 C','Claude','C','#e1f4ff','#12618f'],qa:['测试 QA','Claude','QA','#dff7ec','#107356']}
+const labels={idle:'待命',empty:'未启动',running:'工作中',quiet:'暂无新事件',unknown:'状态未知',finished:'已结束',paused:'暂停',completed:'已完成',timeout:'超时',interrupted:'已中断',failed:'失败',offline:'未关联'}
+const phases={snapshot:'准备副本',plan:'任务分派',dev:'并行开发',qa:'独立验收',review:'经理复核',done:'已交付'}
+const badge=s=>'<span class="tag '+esc(s)+'">'+esc(labels[s]||s)+'</span>',clock=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),age=n=>n>=60?Math.floor(n/60)+' 分 '+Math.floor(n%60)+' 秒':Math.max(0,Math.floor(n))+' 秒'
+let selected='ceo',data,form,busy=false
+function render(d){
+ const now=Date.now()/1000,staff=d.staff,dec=d.decisions||[],pending=Object.entries(d.inbox||{}).filter(([k])=>!dec.some(x=>x.key===k))
+ $('sync').className='tag running';$('sync').textContent='实时同步';$('clock').textContent=clock(now)
+ $('project').textContent=d.cwd||'当前没有团队任务 · 启动 --team 后自动接入'
+ const options=d.runs.map(r=>'<option>'+esc(r)+'</option>').join('')||'<option value="">暂无团队记录</option>'
+ if($('run').innerHTML!==options){$('run').innerHTML=options;$('run').value=d.run||''}
+ const count=Object.values(staff).filter(v=>v.status==='running').length
+ $('stats').innerHTML=[['工作中',count+' <span>/ 6 人</span>'],['团队状态',labels[d.status]||'未知'],['当前批次',d.round??'—'],['待决策',pending.length]].map(([a,b])=>'<div class="stat"><small>'+a+'</small><div class="number">'+b+'</div></div>').join('')
+ $('staff').innerHTML=Object.entries(roles).map(([k,[name,model,abbr,bg,fg]])=>{
+ const e=staff[k]||{},last=e.tools?.at(-1)
+ return '<button data-role="'+k+'" class="role '+(selected===k?'selected':'')+'"><span class="avatar" style="background:'+bg+';color:'+fg+'">'+abbr+'</span><div class="grow"><b>'+name+'</b>　<small>'+model+'</small><small class="ellipsis">'+esc(last||e.task||'等待任务分派')+'</small></div>'+badge(e.status||'idle')+'</button>'}).join('')
+ const e=staff[selected]||{},live=e.status==='running'
+ $('title').textContent=roles[selected][0]+' · 工作详情';$('badge').innerHTML=badge(e.status||'idle')
+ $('detail').innerHTML='<small>'+(live?'当前任务':'最近任务')+'</small><p>'+esc(e.task||'暂无活动记录')+'</p>'+
+ (e.at?'<small>'+(selected==='ceo'?'最近会话事件 '+clock(e.at):live?'已运行 '+age(now-e.at):'结束于 '+clock(e.at)+' · 用时 '+age(e.seconds||0))+'</small>':'')+
+ (live&&e.last_output?'<small>距上次进程输出 '+age(now-e.last_output)+'</small>':'')+
+ (selected==='ceo'?'<div class="muted line">仅显示关联 Codex 会话的公开进度。CEO 按需唤醒。</div>':'')+
+ (e.tools?.length?'<div class="scroll">'+e.tools.slice().reverse().map(t=>'<div class="line">'+esc(t)+'</div>').join('')+'</div>':'')+
+ (e.report?'<div class="scroll"><small>研发汇报</small><p>'+esc(e.report)+'</p></div>':'')+
+ (selected==='pm'&&d.board?'<p>'+esc(d.board)+'</p>':'')+
+ (selected==='qa'&&d.qa?'<p>'+esc(d.qa.evidence)+'</p>':'')
+ $('send').disabled=!d.run||d.status==='completed'
+ $('mail').innerHTML=pending.map(([key,q])=>'<p>'+esc(q)+'</p><div class="actions">'+(d.status==='completed'?'':['批准','驳回'].map(a=>'<button data-key="'+key+'">'+a+'</button>').join(''))+'</div>').join('<hr>')||'<span class="muted">暂无待处理事项</span>'
+ $('mail').innerHTML+=dec.slice().reverse().map(v=>'<div class="line">'+esc(v.at+' · '+v.action)+'<p>'+esc(v.question+' '+v.note)+'</p></div>').join('')
+ $('phase').textContent=[phases[d.phase],d.stop_reason,d.run?'累计 $'+Number(d.total_cost_usd).toFixed(3):''].filter(Boolean).join(' · ')
+ $('board').textContent=[d.task,d.board,d.checks_ok==null?'':d.checks_ok?'验收命令通过':'验收命令失败'].filter(Boolean).join('\n\n')||'暂无任务'
+ $('feed').innerHTML=(d.history||[]).slice().reverse().map(h=>'<div class="line"><time>'+clock(h.at)+'</time>　<b>'+roles[h.role][0]+'</b>　'+(h.status==='running'?'启动':labels[h.status])+'　'+esc(h.task)+'</div>').join('')||'<div class="muted line">等待首次团队运行</div>'
+}
+async function refresh(){
+ if(busy)return;busy=true
+ try{const r=await fetch('/api?run='+encodeURIComponent($('run').value));if(!r.ok)throw Error();data=await r.json();render(data);$('err').textContent=''}
+ catch{$('sync').className='tag failed';$('sync').textContent='连接中断';$('err').textContent='显示的是上次同步结果，正在重新连接'}
+ finally{busy=false}
+}
+$('staff').onclick=e=>{let b=e.target.closest('[data-role]');if(b){selected=b.dataset.role;render(data)}}
+$('run').onchange=refresh
+function openForm(action,key=''){form={run:data.run,key,action};$('action').textContent=action;$('question').textContent=data.inbox[key]||data.run;document.querySelector('textarea').value='';$('dialog').showModal()}
+$('send').onclick=()=>openForm('下达指令')
+$('mail').onclick=e=>{if(e.target.dataset.key)openForm(e.target.textContent,e.target.dataset.key)}
+$('cancel').onclick=()=>$('dialog').close()
+$('confirm').onclick=async()=>{form.note=document.querySelector('textarea').value.trim();if(!form.note&&!form.key)return alert('请填写指令')
+ $('confirm').disabled=true
+ try{const r=await fetch('/decision',{method:'POST',headers:{'X-Night-Token':data.token,'Content-Type':'application/json'},body:JSON.stringify(form)});if(!r.ok)throw Error();$('dialog').close();refresh()}catch{alert('提交失败，请核对最新状态')}finally{$('confirm').disabled=false}}
+refresh();setInterval(refresh,2000)
+</script></html>

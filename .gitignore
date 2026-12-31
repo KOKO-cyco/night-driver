@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+.night_driver/
+.env
+.env.*
+*.log
