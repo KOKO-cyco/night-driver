@@ -9,7 +9,7 @@
 <div class="stats" id="stats"></div>
 <div class="columns"><section><div class="head"><h2>成员动态</h2><small>选择成员查看详情</small></div><div id="staff"></div></section>
 <div class="side"><section><div class="head"><h2 id="title"></h2><span id="badge"></span></div><div id="detail" class="pad"></div></section>
-<section><div class="head"><h2>决策中心</h2><button class="link" id="send">＋ 下达指令</button></div><div id="mail" class="pad scroll"></div></section></div></div>
+<section><div class="head"><h2>决策中心</h2><button class="link" id="send">＋ 下达指令</button></div><div id="mail" class="pad scroll"></div><details id="notes" class="pad" hidden><summary>项目经理纪要</summary><div class="scroll" id="minutes"></div></details></section></div></div>
 <section class="wide"><div class="head"><h2>运行记录</h2><small id="phase"></small></div><div class="pad"><details><summary>原始任务与项目看板</summary><p id="board"></p></details><div id="feed" class="scroll"></div></div></section>
 </main>
 <dialog id="dialog"><h2 id="action"></h2><p id="question"></p><textarea rows="4" maxlength="2000" placeholder="填写具体要求，下一次角色调用时生效"></textarea><p class="muted">批示写入当前运行记录。暂停的团队需要手动恢复。</p><div class="actions"><button id="cancel">取消</button><button class="primary" id="confirm">确认提交</button></div></dialog>
@@ -21,7 +21,7 @@ const phases={snapshot:'准备副本',plan:'任务分派',dev:'并行开发',qa:
 const badge=s=>'<span class="tag '+esc(s)+'">'+esc(labels[s]||s)+'</span>',clock=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),age=n=>n>=60?Math.floor(n/60)+' 分 '+Math.floor(n%60)+' 秒':Math.max(0,Math.floor(n))+' 秒'
 let selected='ceo',data,form,busy=false
 function render(d){
- const now=Date.now()/1000,staff=d.staff,dec=d.decisions||[],pending=Object.entries(d.inbox||{}).filter(([k])=>!dec.some(x=>x.key===k))
+ const now=Date.now()/1000,staff=d.staff,dec=d.decisions||[],items=Object.entries(d.inbox||{}),pending=items.filter(([k,v])=>v.owner!=='项目经理'&&!dec.some(x=>x.key===k))
  $('sync').className='tag running';$('sync').textContent='实时同步';$('clock').textContent=clock(now)
  $('project').textContent=d.cwd||'当前没有团队任务 · 启动 --team 后自动接入'
  const options=d.runs.map(r=>'<option>'+esc(r)+'</option>').join('')||'<option value="">暂无团队记录</option>'
@@ -42,8 +42,19 @@ function render(d){
  (selected==='pm'&&d.board?'<p>'+esc(d.board)+'</p>':'')+
  (selected==='qa'&&d.qa?'<p>'+esc(d.qa.evidence)+'</p>':'')
  $('send').disabled=!d.run||d.status==='completed'
- $('mail').innerHTML=pending.map(([key,q])=>'<p>'+esc(q)+'</p><div class="actions">'+(d.status==='completed'?'':['批准','驳回'].map(a=>'<button data-key="'+key+'">'+a+'</button>').join(''))+'</div>').join('<hr>')||'<span class="muted">暂无待处理事项</span>'
- $('mail').innerHTML+=dec.slice().reverse().map(v=>'<div class="line">'+esc(v.at+' · '+v.action)+'<p>'+esc(v.question+' '+v.note)+'</p></div>').join('')
+ const notes=items.filter(([,v])=>v.owner==='项目经理')
+ const counts=owner=>pending.filter(([,v])=>v.owner===owner).length
+ $('mail').innerHTML='<small>董事长待办 '+counts('董事长')+'　CEO 待办 '+counts('CEO')+'　经理纪要 '+notes.length+'</small>'
+ for(const [key,q] of pending){
+   const controls=q.owner==='CEO'?'<small>等待 CEO 在本机处理 · '+esc(key)+'</small>':
+     ['批准','驳回'].map(a=>'<button data-key="'+key+'">'+a+'</button>').join('')
+   $('mail').innerHTML+='<div class="line"><b>'+esc(q.owner+' · '+q.category)+'</b><p>'+esc(q.question)+'</p>'+
+     (d.status==='completed'?'':controls)+'</div>'
+ }
+ if(!pending.length)$('mail').innerHTML+='<span class="muted">暂无待处理事项</span>'
+ $('mail').innerHTML+=dec.slice().reverse().map(v=>'<div class="line">'+esc(v.at+' · '+(v.actor||'历史批示')+' · '+v.action)+'<p>'+esc(v.question+' '+v.note)+'</p></div>').join('')
+ $('notes').hidden=!notes.length
+ $('minutes').innerHTML=notes.reverse().map(([,v])=>'<p class="line">'+esc(v.question)+'</p>').join('')
  $('phase').textContent=[phases[d.phase],d.stop_reason,d.run?'累计 $'+Number(d.total_cost_usd).toFixed(3):''].filter(Boolean).join(' · ')
  $('board').textContent=[d.task,d.board,d.checks_ok==null?'':d.checks_ok?'验收命令通过':'验收命令失败'].filter(Boolean).join('\n\n')||'暂无任务'
  $('feed').innerHTML=(d.history||[]).slice().reverse().map(h=>'<div class="line"><time>'+clock(h.at)+'</time>　<b>'+roles[h.role][0]+'</b>　'+(h.status==='running'?'启动':labels[h.status])+'　'+esc(h.task)+'</div>').join('')||'<div class="muted line">等待首次团队运行</div>'
@@ -56,7 +67,7 @@ async function refresh(){
 }
 $('staff').onclick=e=>{let b=e.target.closest('[data-role]');if(b){selected=b.dataset.role;render(data)}}
 $('run').onchange=refresh
-function openForm(action,key=''){form={run:data.run,key,action};$('action').textContent=action;$('question').textContent=data.inbox[key]||data.run;document.querySelector('textarea').value='';$('dialog').showModal()}
+function openForm(action,key=''){form={run:data.run,key,action};$('action').textContent=action;$('question').textContent=data.inbox[key]?.question||data.run;document.querySelector('textarea').value='';$('dialog').showModal()}
 $('send').onclick=()=>openForm('下达指令')
 $('mail').onclick=e=>{if(e.target.dataset.key)openForm(e.target.textContent,e.target.dataset.key)}
 $('cancel').onclick=()=>$('dialog').close()

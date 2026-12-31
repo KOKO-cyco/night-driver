@@ -833,7 +833,21 @@ def main(argv=None):
     ap.add_argument("--web", action="store_true", help="启动本地团队看板")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--ceo-session", help="看板关联的 Codex 会话 UUID")
+    ap.add_argument("--ceo-decision", metavar="KEY", help="由本机 CEO 处理技术决策，配合 --run-id 和 --verdict")
+    ap.add_argument("--verdict", choices=["批准", "驳回"])
+    ap.add_argument("--note", default="")
     args = ap.parse_args(argv)
+    if args.ceo_decision or args.verdict or args.note:
+        from pathlib import Path
+        from night_decisions import respond
+        if not (args.ceo_decision and args.verdict and re.fullmatch(r"\d{8}-\d{6}-team-[a-f0-9]{6}", args.run_id or "")):
+            ap.error("请指定 --run-id、--ceo-decision 和 --verdict")
+        try:
+            respond(Path(RUNS_DIR) / args.run_id, "CEO", args.ceo_decision, args.verdict, args.note)
+        except (ValueError, OSError) as exc:
+            ap.error(str(exc))
+        print("CEO 批示已记录，请按需恢复团队")
+        return 0
     if args.web:
         from night_web import serve
         return serve(args.port, args.ceo_session)

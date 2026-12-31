@@ -1,6 +1,5 @@
 """Local team monitor. Only expose selected fields from runtime logs."""
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import uuid
 
 import night_driver as driver
+import night_decisions as decisions
 
 
 def tail(path, limit):
@@ -67,12 +67,6 @@ def runs():
             and (p / "state.json").is_file() and not p.is_symlink()}
 
 
-def questions(root):
-    inbox = driver.read_text(root / "inbox.md")
-    return {hashlib.sha256(q.encode()).hexdigest(): q.strip()
-            for q in re.split(r"(?m)^## (?=\d{4}-\d\d-\d\d )", inbox) if q.strip()}
-
-
 def tools(root, log):
     if not re.fullmatch(r"\d+-[a-z]+-[0-9a-f]+-(pm|dev[123]|qa)", log):
         return []
@@ -98,7 +92,7 @@ def snapshot(run, session):
     data.update({k:s.get(k) for k in ("status", "phase", "round", "total_cost_usd", "board",
                                       "qa", "stop_reason", "history", "checks_ok", "cwd")})
     data.update(run=root.name, task=driver.read_text(root / "task.md")[:8000],
-                inbox=questions(root), decisions=list(records(driver.read_text(root / "decisions.jsonl"))))
+                inbox=decisions.items(root, s), decisions=decisions.replies(root))
     pid = s.get("driver_pid")
     if s["status"] == "running" and not (pid and Path(f"/proc/{pid}").exists() and driver.is_running()):
         data["status"] = "interrupted"
@@ -162,20 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             body = json.loads(self.rfile.read(length))
             root = runs()[body["run"]]
-            if json.loads((root / "state.json").read_text())["status"] == "completed":
-                return self.send_error(409)
-            action = body["action"]
-            note = body["note"].strip()
-            key = body["key"]
-            if action not in ("批准", "驳回", "下达指令") or (action == "下达指令" and not note):
-                raise ValueError
-            question = questions(root)[key] if action != "下达指令" else ""
-            path = root / "decisions.jsonl"
-            if question and any(d["key"] == key for d in records(driver.read_text(path))):
-                return self.send_error(409)
-            entry = dict(at=driver.ts(), key=key, question=question, action=action, note=note)
-            with path.open("a") as f:
-                print(json.dumps(entry, ensure_ascii=False), file=f)
+            decisions.respond(root, "董事长", body["key"], body["action"], body["note"])
         except (ValueError, TypeError, KeyError, AttributeError):
             return self.send_error(400)
         self.send_body(b"{}")

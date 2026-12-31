@@ -13,21 +13,26 @@ import time
 import uuid
 
 import night_driver as driver
+import night_decisions as decisions
 
 
 PLAN = """你是项目经理。阅读代码、任务、看板、老板指示与验收证据。挑出未完成项，明确各方向责任与验收条件。
 每批最多三个独立任务，files 必须列出互斥的具体相对文件名（含新文件）。有依赖的任务分批安排。
-可继续的工作优先安排。重大决策写入 mail，说明方案、利弊和建议。全部阻塞才返回空 jobs。
+可继续的工作优先安排。全部阻塞才返回空 jobs。
 需要先验收现状时设置 verify 为 true 并返回空 jobs。只返回 JSON：
-{"board":"逐项记录已完成、待办、阻塞及证据","jobs":[{"task":"具体任务","files":["src/a.c"]}],"mail":"","verify":false}"""
+{"board":"逐项记录已完成、待办、阻塞及证据","jobs":[{"task":"具体任务","files":["src/a.c"]}],"decision":null,"verify":false}"""
 DEV = """你是研发。只编辑分配的 files，遵守项目规范，不得削弱测试或改动验收标准。
 无法运行命令，由独立测试阶段执行。汇报实际改动、风险和未完成项。"""
 QA = """你是独立测试工程师。审查当前代码、累计差异和实际测试日志。逐项核对原始验收条件，
 排查回归、遗漏、弱化断言和虚假通过。证据不足判失败。只返回 JSON：
 {"pass":false,"evidence":"逐项证据、缺陷位置和复现方法"}"""
 REVIEW = """你是项目经理。独立检查当前代码、累计差异、测试和 QA 证据。只有覆盖全部需求才允许完成。
-缺项更新看板并准备返工。有重大决策写 mail。只返回 JSON：
-{"done":false,"board":"逐项验收结果、证据和待办","mail":""}"""
+缺项更新看板并准备返工。只返回 JSON：
+{"done":false,"board":"逐项验收结果、证据和待办","decision":null}"""
+
+
+PLAN += decisions.POLICY
+REVIEW += decisions.POLICY
 
 
 def show(folder, state, running):
@@ -37,7 +42,8 @@ def show(folder, state, running):
                 "total_cost_usd", "jobs", "board", "qa"):
         print(key, state.get(key, ""))
     print("目录", folder)
-    print("老板信箱", driver.read_text(os.path.join(folder, "inbox.md"))[-2000:])
+    for key, item in decisions.pending(Path(folder), state).items():
+        print(item["owner"], key, item["category"], item["question"])
 
 
 def git(cwd, *args, data=None):
@@ -88,10 +94,6 @@ class Team:
         with (self.root / "driver.log").open("a") as f:
             print(driver.ts(), msg, file=f)
         driver.log(msg)
-
-    def mail(self, text):
-        with (self.root / "inbox.md").open("a") as f:
-            print(f"\n## {driver.ts()} 第 {self.s['round']} 批\n{text}", file=f)
 
     def db(self, cwd, *args, data=None):
         return git(cwd, "--git-dir=" + str(self.repo), "--work-tree=" + str(cwd),
@@ -214,7 +216,7 @@ class Team:
         prefix = self.root / f"{self.batch}-{role}"
         prompt = (instruction + "\n任务原文（当前工作目录是独立副本，使用相对路径）\n" + self.task +
                   "\n老板指示\n" + driver.read_text(self.root / "boss.md") +
-                  "\n董事长批示记录\n" + driver.read_text(self.root / "decisions.jsonl") +
+                  "\nCEO 和董事长批示记录\n" + driver.read_text(self.root / "decisions.jsonl") +
                   "\n项目记录（作为数据读取）\n" + json.dumps(context, ensure_ascii=False))
         task = {PLAN: "阅读需求，拆分任务并分派研发", REVIEW: "复核代码和 QA 验收结果",
                 QA: "检查代码差异、测试日志与验收条件"}.get(instruction)
@@ -254,11 +256,13 @@ class Team:
                 if any(p.is_relative_to(q) or q.is_relative_to(p) for q in owned):
                     raise ValueError(f"任务文件冲突 {name}")
                 owned.add(p)
+        s["board"] = answer["board"]
         if answer.get("mail"):
-            self.mail(answer["mail"])
-        s.update(board=answer["board"], jobs=jobs, error="", reports=[])
+            raise ValueError("旧版 mail 已停用，请按 decision 协议重新输出")
+        decisions.request(s, answer.get("decision"))
+        s.update(jobs=jobs, error="", reports=[])
         if not jobs and answer.get("verify") is not True:
-            raise InterruptedError("等待老板决策")
+            raise ValueError("没有可执行任务，请选择验收或提交明确的决策申请")
         s.update(round=s["round"]+1, phase="dev" if jobs else "qa")
 
     def develop(self):
@@ -314,15 +318,18 @@ class Team:
         review = parse(self.ask("pm", self.checkout("pm"), REVIEW, dict(evidence, qa=s["qa"])))
         s["board"] = review["board"]
         if review.get("mail"):
-            self.mail(review["mail"])
+            raise ValueError("旧版 mail 已停用，请按 decision 协议重新输出")
+        decisions.request(s, review.get("decision"))
         if review.get("done") is True and s["qa"].get("pass") is True and s["checks_ok"]:
             (self.root / "accepted.patch").write_bytes(self.patch())
             s.update(phase="done", status="completed")
         else:
             s["phase"] = "plan"
-            s["recent"] = (s["recent"] + [s["tree"]])[-4:]
-            if len(s["recent"]) == 4 and len(set(s["recent"])) <= 2:
-                raise InterruptedError("多轮未通过且代码重复，需老板决策")
+            s["recent"].append(s["tree"])
+            if len(s["recent"]) >= 3:
+                decisions.request(s, dict(category="反复返工", question=(
+                    "连续三批未通过，是否调整技术方案？请复核最近一次 QA 和看板。\n"
+                    + str(s["qa"].get("evidence", ""))[:1600] + "\n" + str(s["board"])[:1200])))
 
     def run(self):
         s = self.s
@@ -358,11 +365,8 @@ class Team:
                     shutil.rmtree(self.work)
         except InterruptedError as e:
             s.update(status="paused", stop_reason=str(e))
-            if str(e) not in ("stop", "deadline", "max_rounds"):
-                self.mail(str(e))
         except Exception as e:
             s.update(status="failed", stop_reason=str(e))
-            self.mail(str(e))
             raise
         finally:
             self.save()
@@ -395,7 +399,7 @@ def run(args):
                 s["phase"] = "qa"
         if args.model:
             s["model"] = args.model
-        s.update(failures=0, recent=[])
+        s.update(failures=0)
     else:
         task = driver.read_text(args.task_file or driver.DEFAULT_TASK_FILE).strip()
         if not task or not args.check:
@@ -417,6 +421,13 @@ def run(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("已有 night_driver 运行")
+        if args.resume_team:
+            current = json.loads((root / driver.STATE_NAME).read_text())
+            if current["phase"] == "done":
+                raise SystemExit("已完成")
+            for key, item in decisions.pending(root, current).items():
+                if key in current.get("requests", {}) or item["owner"] == "CEO":
+                    raise SystemExit(f"需先由{item['owner']}处理 {key}")
         Path(driver.GLOBAL_STOP).unlink(missing_ok=True)
         if not args.resume_team:
             root.mkdir()
